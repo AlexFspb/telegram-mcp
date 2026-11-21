@@ -362,10 +362,10 @@ def _tray(shutdown, ready: threading.Event, stopped: threading.Event):
     icon = pystray.Icon(
         "AlexTelegramMCP",
         image,
-        "Telegram MCP — работает",
+        "Telegram WhatsApp MCP",
         menu=pystray.Menu(
             pystray.MenuItem("Настройки и состояние", open_settings, default=True),
-            pystray.MenuItem("Остановить сервер", stop),
+            pystray.MenuItem("Остановить Telegram MCP", stop),
         ),
     )
 

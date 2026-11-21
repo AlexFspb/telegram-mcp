@@ -72,6 +72,7 @@ telegram-mcp-migrate-session = "migrate_session:main"
 [tool.black]
 line-length = 99
 target-version = ['py311']
+extend-exclude = '/extensions/whatsapp/'
 
 # flake8 config lives in .flake8 (flake8 does not read pyproject.toml)
 

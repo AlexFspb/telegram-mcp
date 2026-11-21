@@ -9,13 +9,13 @@ import threading
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
-from windows_app import VERSION, auth, security, service, settings
+from windows_app import VERSION, auth, security, service, settings, whatsapp_status
 
 
 class Manager:
     def __init__(self):
         self.window = tk.Tk()
-        self.window.title("Telegram MCP — установка и настройки")
+        self.window.title("Telegram WhatsApp MCP")
         self.window.geometry("680x730")
         self.window.minsize(620, 650)
         self.window.protocol("WM_DELETE_WINDOW", self.close_to_tray)
@@ -24,6 +24,7 @@ class Manager:
         self.photo = None
         self.qr_window = None
         self.status_pending = False
+        self.whatsapp_status_pending = False
         self.status_known = False
         self.backend_active = False
         self.last_status = None
@@ -56,10 +57,10 @@ class Manager:
             style.theme_use("vista")
         outer = ttk.Frame(self.window, padding=22)
         outer.pack(fill="both", expand=True)
-        ttk.Label(outer, text="Telegram MCP", font=("Segoe UI", 22, "bold")).pack(anchor="w")
-        ttk.Label(outer, text=f"Установщик и общий сервер · версия {VERSION}").pack(
-            anchor="w", pady=(2, 16)
+        ttk.Label(outer, text="Telegram WhatsApp MCP", font=("Segoe UI", 22, "bold")).pack(
+            anchor="w"
         )
+        ttk.Label(outer, text=f"Версия {VERSION}").pack(anchor="w", pady=(2, 16))
         self.status_label = ttk.Label(
             outer, textvariable=self.state_text, font=("Segoe UI", 11, "bold"), wraplength=620
         )
@@ -71,8 +72,12 @@ class Manager:
         tabs.pack(fill="both", expand=True, pady=14)
         connect = ttk.Frame(tabs, padding=16)
         manage = ttk.Frame(tabs, padding=16)
-        tabs.add(connect, text="Установка и вход")
-        tabs.add(manage, text="Сервер и файлы")
+        whatsapp = ttk.Frame(tabs, padding=16)
+        tabs.add(connect, text="Вход в Telegram")
+        tabs.add(manage, text="Сервер Telegram")
+        tabs.add(whatsapp, text="WhatsApp")
+        self.whatsapp_state_text = tk.StringVar(value="Проверяю состояние WhatsApp…")
+        ttk.Label(whatsapp, textvariable=self.whatsapp_state_text, wraplength=540).pack(anchor="w")
         if self.installed:
             tabs.select(manage)
 
@@ -172,6 +177,7 @@ class Manager:
         ).pack(anchor="w")
         self.window.after(100, self.poll)
         self.window.after(150, self.refresh_status)
+        self.window.after(150, self.refresh_whatsapp_status)
         self.update_buttons()
 
     def button(self, parent, text, action):
@@ -461,6 +467,16 @@ class Manager:
                     )
                 elif event[0] == "status":
                     self.accept_status(*event[1:])
+                elif event[0] == "whatsapp":
+                    self.whatsapp_status_pending = False
+                    self.whatsapp_state_text.set(
+                        {
+                            "unavailable": "Мост WhatsApp недоступен.",
+                            "pairing_required": "WhatsApp ожидает привязки устройства.",
+                            "reconnecting": "Мост WhatsApp восстанавливает соединение.",
+                            "connected": "WhatsApp подключён.",
+                        }[event[1]]
+                    )
         except queue.Empty:
             pass
         self.window.after(100, self.poll)
@@ -474,6 +490,15 @@ class Manager:
                 daemon=True,
             ).start()
         self.window.after(2500, self.refresh_status)
+
+    def refresh_whatsapp_status(self):
+        if not self.whatsapp_status_pending:
+            self.whatsapp_status_pending = True
+            threading.Thread(
+                target=lambda: self.events.put(("whatsapp", whatsapp_status.status())),
+                daemon=True,
+            ).start()
+        self.window.after(2500, self.refresh_whatsapp_status)
 
     def run(self):
         self.window.mainloop()

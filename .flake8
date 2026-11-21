@@ -20,6 +20,7 @@ extend-ignore =
     F405
 per-file-ignores =
     telegram_mcp/runtime.py: E402
+extend-exclude = extensions/whatsapp
 exclude =
     .git,
     __pycache__,
