@@ -47,6 +47,15 @@ def allocate_port():
         return listener.getsockname()[1]
 
 
+def port_available(port):
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+            return True
+        except OSError:
+            return False
+
+
 def request(path, limit=16_384):
     config = endpoint()
     connection = http.client.HTTPSConnection(
@@ -113,6 +122,18 @@ def _legacy_processes(legacy):
     return parents + bridges
 
 
+def _ours_shortcut(path, launcher):
+    escaped = str(path).replace("'", "''")
+    script = (
+        "$shell = New-Object -ComObject WScript.Shell; "
+        f"$shell.CreateShortcut('{escaped}').Arguments"
+    )
+    result = settings.run_hidden(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], check=True
+    )
+    return same_path(result.stdout.strip().strip('"'), launcher)
+
+
 def copy_store(source, destination):
     destination.mkdir(parents=True, exist_ok=False)
     db_names = {"whatsapp.db", "messages.db"}
@@ -169,7 +190,12 @@ def prepare_install(migrate=True):
     staged_store = None
     try:
         if not installed and migrate and source.is_dir() and not (data_root() / "store").exists():
+            legacy_bridge = legacy / "whatsapp-bridge-background.py"
+            if not legacy_bridge.is_file():
+                raise RuntimeError("Не удалось определить прежний способ запуска WhatsApp.")
             if shortcut.exists():
+                if not _ours_shortcut(shortcut, legacy_bridge):
+                    raise RuntimeError("Ярлык WhatsApp относится к другой установке.")
                 if disabled.exists():
                     raise RuntimeError("Резервный ярлык WhatsApp уже существует.")
                 shortcut.rename(disabled)
@@ -185,9 +211,6 @@ def prepare_install(migrate=True):
             for process in _legacy_processes(legacy):
                 process.terminate()
                 process.wait(timeout=8)
-            legacy_bridge = legacy / "whatsapp-bridge-background.py"
-            if not legacy_bridge.is_file():
-                raise RuntimeError("Не удалось определить прежний способ запуска WhatsApp.")
             staged_store = data_root() / ("store-backup-" + secrets.token_hex(5))
             copy_store(source, staged_store)
             staged_store.rename(data_root() / "store")
@@ -240,10 +263,9 @@ def _bridge_loop(stop, logger):
         return
     while not stop.is_set():
         config = endpoint()
-        with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", config["port"])) == 0:
-                config["port"] = allocate_port()
-                settings.atomic_write(data_root() / "endpoint.json", json.dumps(config))
+        if not port_available(config["port"]):
+            config["port"] = allocate_port()
+            settings.atomic_write(data_root() / "endpoint.json", json.dumps(config))
         env = {
             name: value
             for name, value in os.environ.items()
@@ -358,10 +380,6 @@ def _run_tray(pystray, Image, ImageDraw):
 def whatsapp_stdio():
     import requests
 
-    if status() == "unavailable":
-        result = settings.run_hidden(["schtasks", "/Run", "/TN", settings.TASK_NAME])
-        if result.returncode:
-            start_tray()
     config = endpoint()
     base = f"https://127.0.0.1:{config['port']}"
     os.environ["WHATSAPP_API_BASE_URL"] = base + "/api"

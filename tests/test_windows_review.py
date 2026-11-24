@@ -60,7 +60,10 @@ async def test_network_paths_are_rejected_without_resolution(private, monkeypatc
             runtime._coerce_root_uri_to_path("file://example.invalid/share/x")
 
 
-def test_msix_and_classic_settings_are_updated_without_losing_preferences(private, monkeypatch):
+@pytest.mark.parametrize("classic_installed", [False, True])
+def test_msix_and_classic_settings_are_updated_without_losing_preferences(
+    private, monkeypatch, classic_installed
+):
     appdata = private / "Roaming"
     local = private / "Local"
     package = local / "Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude"
@@ -72,11 +75,18 @@ def test_msix_and_classic_settings_are_updated_without_losing_preferences(privat
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     monkeypatch.setenv("APPDATA", str(appdata))
     monkeypatch.setattr(settings, "client_paths", lambda: {"claude-desktop": config})
+    classic = appdata / "Claude/claude_desktop_config.json"
+    if classic_installed:
+        classic.parent.mkdir(parents=True)
+        classic.write_text('{"preferences":{"classic":true}}', encoding="utf-8")
     settings.configure_clients(["claude-desktop"])
     assert json.loads(config.read_text())["preferences"] == {"keep": True}
     assert "telegram" in json.loads(config.read_text())["mcpServers"]
-    classic = appdata / "Claude/claude_desktop_config.json"
-    assert "telegram" in json.loads(classic.read_text())["mcpServers"]
+    if classic_installed:
+        assert "telegram" in json.loads(classic.read_text())["mcpServers"]
+        assert json.loads(classic.read_text())["preferences"] == {"classic": True}
+    else:
+        assert not classic.exists()
     backups = list(package.glob("*.bak"))
     settings.configure_clients(["claude-desktop"])
     assert list(package.glob("*.bak")) == backups

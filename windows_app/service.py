@@ -9,7 +9,6 @@ import hmac
 import json
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import threading
@@ -116,14 +115,13 @@ def ensure_service(explicit=False):  # noqa: C901
         current = status()
         if current:
             return current
-        with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", settings.port())) == 0:
-                if security.recorded_processes():
-                    raise RuntimeError("Сервер Telegram ещё запускается.")
-                settings.atomic_write(
-                    settings.state() / "service-settings.json",
-                    json.dumps({"port": suite.allocate_port()}),
-                )
+        if not suite.port_available(settings.port()):
+            if security.recorded_processes():
+                raise RuntimeError("Сервер Telegram ещё запускается.")
+            settings.atomic_write(
+                settings.state() / "service-settings.json",
+                json.dumps({"port": suite.allocate_port()}),
+            )
         if (settings.state() / "task-registered").exists() and not suite.enabled():
             result = settings.run_hidden(["schtasks", "/Run", "/TN", settings.TASK_NAME])
             if result.returncode:

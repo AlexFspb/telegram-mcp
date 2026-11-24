@@ -94,6 +94,7 @@ class Manager:
         self.whatsapp_qr_label = ttk.Label(whatsapp)
         self.whatsapp_qr_label.pack(pady=12)
         self.whatsapp_qr_image = None
+        self.button(whatsapp, "Запустить WhatsApp MCP", suite.start_tray).pack(fill="x", pady=5)
         self.button(
             whatsapp,
             "Открыть папку для отправки файлов",

@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 
-from windows_app import suite
+from windows_app import settings, suite
 
 
 @pytest.mark.parametrize(
@@ -36,3 +36,30 @@ def test_sqlite_migration_keeps_wal_data(tmp_path):
             assert copied.execute("SELECT id FROM fixture").fetchall() == [(80,)]
     finally:
         session.close()
+
+
+def test_install_rolls_back_a_failed_migration(tmp_path, monkeypatch):
+    root, legacy = tmp_path / "suite", tmp_path / "legacy"
+    source = legacy / "whatsapp-bridge" / "store"
+    source.mkdir(parents=True)
+    launcher = legacy / "whatsapp-bridge-background.py"
+    launcher.touch()
+    with sqlite3.connect(source / "messages.db") as old:
+        old.execute("CREATE TABLE fixture (id INT)")
+        old.execute("INSERT INTO fixture VALUES (33)")
+    old.close()
+    monkeypatch.setenv("ALEX_TELEGRAM_MCP_HOME", str(root))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "roaming"))
+    monkeypatch.setattr(suite, "legacy_path", lambda: legacy)
+    monkeypatch.setattr(suite, "_legacy_processes", lambda _: [])
+    monkeypatch.setattr(settings, "prepare", lambda: settings.state().mkdir(parents=True))
+
+    with pytest.raises(ValueError, match="fixture update"):
+        with suite.prepare_install():
+            assert suite.enabled()
+            assert (suite.data_root() / "store/messages.db").is_file()
+            raise ValueError("fixture update")
+
+    assert not suite.enabled()
+    assert (source / "messages.db").is_file()
+    assert list(suite.data_root().glob("migration-backup-*/messages.db"))
