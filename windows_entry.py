@@ -20,7 +20,9 @@ def upgrade_current(selected=None, autostart=None):
     )
     autostart = autostart if autostart is not None else saved.get("autostart", True)
     target = settings.executable()
-    was_running = bool(settings.env_path().is_file() and service.status())
+    legacy = suite.legacy_path()
+    settings.preflight_whatsapp_clients(selected, legacy)
+    was_enabled = settings.env_path().is_file() and not (settings.state() / "stopped").exists()
     with (
         service.local_lock("bootstrap.lock", timeout=180),
         TemporaryDirectory(prefix="suite-upgrade-", dir=settings.state()) as checkpoint,
@@ -34,9 +36,9 @@ def upgrade_current(selected=None, autostart=None):
             shutil.copy2(target, previous)
         try:
             settings.install_binary()
-            with suite.prepare_install():
+            with suite.prepare_install(legacy=legacy):
                 settings.register_task(autostart)
-                settings.configure_clients(selected)
+                settings.configure_clients(selected, legacy=legacy)
         except Exception:
             if previous.is_file():
                 rollback = target.with_suffix(".rollback.exe")
@@ -49,14 +51,17 @@ def upgrade_current(selected=None, autostart=None):
             elif (settings.state() / "task-registered").is_file():
                 settings.run_hidden(["schtasks", "/Delete", "/TN", settings.TASK_NAME, "/F"])
                 (settings.state() / "task-registered").unlink(missing_ok=True)
-            if was_running:
+            if was_enabled:
                 (settings.state() / "stopped").unlink(missing_ok=True)
                 settings.run_hidden(["schtasks", "/Run", "/TN", settings.TASK_NAME])
             raise
         if settings.env_path().is_file():
             (settings.state() / "stopped").unlink(missing_ok=True)
     suite.start_tray()
-    print(json.dumps({"version": VERSION, "installed": True}))
+    result = {"version": VERSION, "installed": True}
+    result.update(suite.check_startup(settings.env_path().is_file()))
+    print(json.dumps(result))
+    return result
 
 
 def migrate_legacy(folder: Path):

@@ -15,6 +15,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 
 import psutil
 
@@ -27,6 +28,21 @@ def marker():
 
 def enabled():
     return marker().is_file()
+
+
+def installer_needs_update():
+    if (
+        not getattr(sys, "frozen", False)
+        or Path(sys.executable).resolve() == settings.executable().resolve()
+    ):
+        return False
+    if not settings.executable().is_file():
+        return True
+    try:
+        installed = tuple(map(int, marker().read_text(encoding="utf-8").strip().split(".")))
+    except (FileNotFoundError, ValueError):
+        return True
+    return tuple(map(int, VERSION.split("."))) > installed
 
 
 def data_root():
@@ -92,7 +108,7 @@ def qr():
     return None
 
 
-def legacy_path():
+def legacy_alias():
     return Path(os.environ["LOCALAPPDATA"]) / "WhatsAppMCP"
 
 
@@ -103,16 +119,95 @@ def same_path(candidate, expected):
         return False
 
 
+def _legacy_layout(root):
+    return all(
+        (root / name).is_file()
+        for name in (
+            "whatsapp-bridge-background.py",
+            "whatsapp-bridge/whatsapp-bridge.exe",
+            "whatsapp-bridge/store/whatsapp.db",
+            "whatsapp-mcp-server/main.py",
+        )
+    )
+
+
+def _codex_roots():
+    return (legacy_alias().parent / "Packages").glob("OpenAI.Codex_*/LocalCache/Local")
+
+
+def legacy_path():
+    # Codex's MSIX package can write to its per-package AppData projection.
+    # Prefer the physical path so a setup started from Explorer can use it too.
+    roots = []
+    for root in [*(path / "WhatsAppMCP" for path in _codex_roots()), legacy_alias()]:
+        if _legacy_layout(root) and not any(same_path(root, old) for old in roots):
+            roots.append(root)
+    if len(roots) < 2:
+        return roots[0] if roots else legacy_alias()
+
+    images = [
+        process.info["exe"] for process in psutil.process_iter(["exe"]) if process.info["exe"]
+    ]
+    active = [
+        root
+        for root in roots
+        if any(same_path(image, root / "whatsapp-bridge/whatsapp-bridge.exe") for image in images)
+    ]
+    if len(active) == 1:
+        return active[0]
+    raise ValueError("Обнаружено несколько прежних установок WhatsApp. Перенос остановлен.")
+
+
+def _legacy_file_matches(candidate, legacy, relative):
+    if not isinstance(candidate, (str, Path)):
+        return False
+    candidate = Path(candidate)
+    if not candidate.is_absolute():
+        return False
+    if same_path(candidate, legacy / relative):
+        return True
+    alias = legacy_alias() / relative
+    # The nominal path stored by Codex may not resolve outside its package.
+    # Only accept that alias for the identified package copy and only if it
+    # doesn't point to a different native installation.
+    codex_copy = any(legacy == root / "WhatsAppMCP" for root in _codex_roots())
+    return codex_copy and not alias.exists() and candidate == alias
+
+
+def owns_legacy_registration(entry, legacy=None):
+    legacy = legacy if legacy is not None else legacy_path()
+    invocation = entry.get("args")
+    if not _legacy_layout(legacy) or not isinstance(invocation, list):
+        return False
+    command = entry.get("command")
+    if len(invocation) == 1:
+        return _legacy_file_matches(
+            command, legacy, "whatsapp-mcp-server/.venv/Scripts/python.exe"
+        ) and _legacy_file_matches(invocation[0], legacy, "whatsapp-mcp-server/main.py")
+    return (
+        isinstance(command, str)
+        and Path(command).name.lower() in {"uv.exe", "uv"}
+        and len(invocation) == 4
+        and invocation[0] == "--directory"
+        and invocation[2:] == ["run", "main.py"]
+        and _legacy_file_matches(invocation[1], legacy, "whatsapp-mcp-server")
+    )
+
+
 def _legacy_processes(legacy):
-    launcher = legacy / "whatsapp-bridge-background.py"
     binary = legacy / "whatsapp-bridge" / "whatsapp-bridge.exe"
     parents, bridges = [], []
-    for process in psutil.process_iter(["exe", "cmdline"]):
+    owner = psutil.Process().username()
+    for process in psutil.process_iter(["exe", "cmdline", "username"]):
         try:
+            if process.info["username"] != owner:
+                continue
             image = process.info["exe"] or ""
             arguments = process.info["cmdline"] or []
-            if Path(image).name.lower() == "pythonw.exe" and any(
-                same_path(arg, launcher) for arg in arguments[1:]
+            if (
+                Path(image).name.lower() == "pythonw.exe"
+                and len(arguments) == 2
+                and _legacy_file_matches(arguments[1], legacy, "whatsapp-bridge-background.py")
             ):
                 parents.append(process)
             elif same_path(image, binary):
@@ -122,7 +217,7 @@ def _legacy_processes(legacy):
     return parents + bridges
 
 
-def _ours_shortcut(path, launcher):
+def _ours_shortcut(path, legacy):
     escaped = str(path).replace("'", "''")
     script = (
         "$shell = New-Object -ComObject WScript.Shell; "
@@ -131,7 +226,22 @@ def _ours_shortcut(path, launcher):
     result = settings.run_hidden(
         ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], check=True
     )
-    return same_path(result.stdout.strip().strip('"'), launcher)
+    return _legacy_file_matches(
+        result.stdout.strip().strip('"'), legacy, "whatsapp-bridge-background.py"
+    )
+
+
+def _legacy_startup_shortcuts():
+    name = Path("Microsoft/Windows/Start Menu/Programs/Startup/WhatsApp MCP.lnk")
+    candidates = [
+        *(root.parent / "Roaming" / name for root in _codex_roots()),
+        Path(os.environ["APPDATA"]) / name,
+    ]
+    found = []
+    for candidate in candidates:
+        if candidate.is_file() and not any(same_path(candidate, old) for old in found):
+            found.append(candidate)
+    return found
 
 
 def copy_store(source, destination):
@@ -172,34 +282,32 @@ def launch(args, **options):
 
 
 @contextmanager
-def prepare_install(migrate=True):
+def prepare_install(migrate=True, *, legacy=None):
     """Stage WhatsApp data and restore the old launcher if setup fails."""
     settings.prepare()
     security.prepare_endpoint()
-    legacy = legacy_path()
+    legacy = legacy if legacy is not None else legacy_path()
     source = legacy / "whatsapp-bridge" / "store"
     installed = enabled()
     prior_version = marker().read_text(encoding="utf-8") if installed else None
-    shortcut = (
-        Path(os.environ["APPDATA"])
-        / "Microsoft/Windows/Start Menu/Programs/Startup/WhatsApp MCP.lnk"
-    )
-    disabled = legacy / "WhatsApp MCP.before-suite.lnk"
-    moved_shortcut = False
+    moved_shortcuts = []
     legacy_python = None
     staged_store = None
+    destination = data_root() / "store"
     try:
-        if not installed and migrate and source.is_dir() and not (data_root() / "store").exists():
+        empty_destination = not destination.exists() or (
+            destination.is_dir() and not any(destination.iterdir())
+        )
+        if not installed and migrate and source.is_dir() and empty_destination:
             legacy_bridge = legacy / "whatsapp-bridge-background.py"
             if not legacy_bridge.is_file():
                 raise RuntimeError("Не удалось определить прежний способ запуска WhatsApp.")
-            if shortcut.exists():
-                if not _ours_shortcut(shortcut, legacy_bridge):
+            for shortcut in _legacy_startup_shortcuts():
+                if not _ours_shortcut(shortcut, legacy):
                     raise RuntimeError("Ярлык WhatsApp относится к другой установке.")
-                if disabled.exists():
-                    raise RuntimeError("Резервный ярлык WhatsApp уже существует.")
+                disabled = legacy / ("WhatsApp MCP.before-suite-" + secrets.token_hex(5) + ".lnk")
                 shortcut.rename(disabled)
-                moved_shortcut = True
+                moved_shortcuts.append((disabled, shortcut))
             for process in _legacy_processes(legacy):
                 try:
                     if Path(process.exe()).name.lower() == "pythonw.exe":
@@ -213,9 +321,11 @@ def prepare_install(migrate=True):
                 process.wait(timeout=8)
             staged_store = data_root() / ("store-backup-" + secrets.token_hex(5))
             copy_store(source, staged_store)
-            staged_store.rename(data_root() / "store")
-            staged_store = data_root() / "store"
-        (data_root() / "store").mkdir(parents=True, exist_ok=True)
+            if destination.is_dir():
+                destination.rmdir()  # Remove only a genuinely empty directory.
+            staged_store.rename(destination)
+            staged_store = destination
+        destination.mkdir(parents=True, exist_ok=True)
         (settings.root() / "files" / "WhatsApp Outbox").mkdir(parents=True, exist_ok=True)
         if not (data_root() / "endpoint.json").exists():
             settings.atomic_write(
@@ -223,7 +333,7 @@ def prepare_install(migrate=True):
                 json.dumps({"port": allocate_port(), "token": secrets.token_urlsafe(48)}),
             )
         settings.atomic_write(marker(), VERSION)
-        yield
+        yield legacy
     except Exception:
         if prior_version is None:
             marker().unlink(missing_ok=True)
@@ -231,7 +341,10 @@ def prepare_install(migrate=True):
             settings.atomic_write(marker(), prior_version)
         if staged_store and staged_store.exists():
             staged_store.rename(data_root() / ("migration-backup-" + secrets.token_hex(5)))
-        if moved_shortcut:
+        if prior_version is None:
+            with suppress(OSError):
+                destination.rmdir()
+        for disabled, shortcut in reversed(moved_shortcuts):
             disabled.rename(shortcut)
         if legacy_python:
             launcher = legacy / "whatsapp-bridge-background.py"
@@ -246,6 +359,20 @@ def start_tray():
             settings.command("--suite-tray"),
             env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},
         )
+
+
+def check_startup(expect_telegram, timeout=45):
+    deadline = time.monotonic() + timeout
+    while True:
+        whatsapp = status()
+        telegram = "pairing_required"
+        if expect_telegram:
+            result = service.status()
+            telegram = "connected" if result and result.get("connected") is True else "unavailable"
+        ready = whatsapp in {"connected", "pairing_required"} and telegram != "unavailable"
+        if ready or time.monotonic() >= deadline:
+            return {"telegram": telegram, "whatsapp": whatsapp}
+        time.sleep(0.4)
 
 
 def stop_tray(timeout=12):

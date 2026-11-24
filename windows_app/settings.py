@@ -348,7 +348,9 @@ def merge_claude(text: str, invocation: list[str], server_name: str = "telegram"
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
 
-def configure_clients(selected: list[str], paths: dict | None = None) -> list[str]:  # noqa: C901
+def configure_clients(
+    selected: list[str], paths: dict | None = None, *, legacy: Path | None = None
+) -> list[str]:  # noqa: C901
     from windows_app import suite
 
     supplied = paths is not None
@@ -373,7 +375,7 @@ def configure_clients(selected: list[str], paths: dict | None = None) -> list[st
                     else merge(text, invocation)
                 )
                 if suite.enabled():
-                    updated = configure_whatsapp(updated, name, merge)
+                    updated = configure_whatsapp(updated, name, merge, legacy)
             else:
                 updated = remove_registration(remove_registration(text, name), name, "whatsapp")
             if updated.encode("utf-8") != original and (original is not None or name in selected):
@@ -409,22 +411,40 @@ def configure_clients(selected: list[str], paths: dict | None = None) -> list[st
     return [str(item[0]) for item in planned]
 
 
-def configure_whatsapp(text, client, merge):
+def configure_whatsapp(text, client, merge, legacy=None):
     from windows_app import suite
 
     parsed = tomllib.loads(text) if client == "codex" else json.loads(text or "{}")
     server_map = parsed.get("mcp_servers" if client == "codex" else "mcpServers", {})
     old = server_map.get("whatsapp", {})
     invocation = command("--whatsapp-stdio")
-    if old and [old.get("command"), *old.get("args", [])] != invocation:
-        legacy = suite.legacy_path() / "whatsapp-mcp-server"
-        paths = [Path(arg) for arg in old.get("args", []) if isinstance(arg, str)]
-        if not any(
-            suite.same_path(arg, legacy) or suite.same_path(arg, legacy / "main.py")
-            for arg in paths
+    if old:
+        ours = (
+            isinstance(old, dict)
+            and old.get("command") == invocation[0]
+            and old.get("args") == invocation[1:]
+        )
+        if not ours and (
+            not isinstance(old, dict) or not suite.owns_legacy_registration(old, legacy)
         ):
             raise ValueError(f"Запись WhatsApp MCP в {client} относится к другой установке.")
     return merge(text, invocation, "whatsapp")
+
+
+def preflight_whatsapp_clients(selected, legacy):
+    paths = client_paths()
+    for name in selected:
+        if name not in paths:
+            continue
+        targets = (
+            desktop_paths(Path(os.environ["APPDATA"]))
+            if name == "claude-desktop"
+            else [paths[name]]
+        )
+        merge = merge_codex if name == "codex" else merge_claude
+        for path in targets:
+            if path.exists():
+                configure_whatsapp(path.read_text(encoding="utf-8-sig"), name, merge, legacy)
 
 
 def remove_registration(text: str, name: str, server_name: str = "telegram") -> str:

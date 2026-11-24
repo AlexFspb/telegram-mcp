@@ -11,8 +11,9 @@ A Telegram integration for Claude, Cursor, and other MCP-compatible clients. It 
 
 ## Telegram WhatsApp MCP for Windows
 
-Open `Telegram-WhatsApp-MCP-Setup.exe` and choose the install or update option.
-Select the clients you want to configure. Restart those clients after setup.
+Open `Telegram-WhatsApp-MCP-Setup.exe` to start setup. The installer locates the
+previous WhatsApp install in standard AppData or the Codex Store package. After
+setup, follow the prompts for accounts that need signing in and restart your clients.
 Telegram and WhatsApp appear as separate servers named `telegram` and `whatsapp`.
 
 Use the Telegram sign-in tab to enter your Telegram API ID and hash. WhatsApp
