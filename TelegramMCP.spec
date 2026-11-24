@@ -28,8 +28,16 @@ provenance.write_text(json.dumps({
 }), encoding="utf-8")
 metadata = copy_metadata("telegram-mcp")
 metadata_destination = metadata[0][1]
+whatsapp_source = source / "extensions" / "whatsapp" / "whatsapp-mcp-server"
+whatsapp_bridge = source / "build" / "whatsapp-bridge.exe"
+if not whatsapp_bridge.is_file():
+    raise FileNotFoundError("Build build/whatsapp-bridge.exe before packaging.")
 data = metadata + [(str(provenance), metadata_destination)]
-hidden = ["pystray._win32"]
+data += [
+    (str(whatsapp_source / name), "extensions/whatsapp/whatsapp-mcp-server")
+    for name in ("accounts.py", "audio.py", "db_path.py", "main.py", "whatsapp.py")
+]
+hidden = ["pystray._win32", "requests"]
 for package in ("telegram_mcp", "windows_app"):
     for file in (source / package).rglob("*.py"):
         parts = list(file.relative_to(source).with_suffix("").parts)
@@ -39,7 +47,7 @@ for package in ("telegram_mcp", "windows_app"):
 
 a = Analysis(
     [str(source / "windows_entry.py")], pathex=[str(source)],
-    binaries=[], datas=data,
+    binaries=[(str(whatsapp_bridge), "whatsapp-bin")], datas=data,
     hiddenimports=hidden,
     hookspath=[], hooksconfig={}, runtime_hooks=[],
     excludes=["pytest", "black", "flake8", "IPython", "jupyter", "faster_whisper"],
@@ -48,7 +56,7 @@ a = Analysis(
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
-    name="TelegramMCP-Setup", debug=False, bootloader_ignore_signals=False,
+    name="Telegram-WhatsApp-MCP-Setup", debug=False, bootloader_ignore_signals=False,
     strip=False, upx=False, console=False,
     disable_windowed_traceback=False, argv_emulation=False,
     target_arch=None, codesign_identity=None, entitlements_file=None,

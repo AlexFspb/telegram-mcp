@@ -5,6 +5,7 @@ package main
 import (
 	"os/exec"
 	"path/filepath"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 )
@@ -22,7 +23,13 @@ const stillActive = 259
 // instead of `cmd /c start` because the latter treats the first quoted argument
 // as a window title, which silently breaks on paths containing spaces.
 func openInDefaultApp(path string) error {
-	return exec.Command("rundll32", "url.dll,FileProtocolHandler", path).Start()
+	cmd := exec.Command("rundll32", "url.dll,FileProtocolHandler", path)
+	hideChildWindow(cmd)
+	return cmd.Start()
+}
+
+func hideChildWindow(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 }
 
 // processAlive reports whether pid belongs to a running process.

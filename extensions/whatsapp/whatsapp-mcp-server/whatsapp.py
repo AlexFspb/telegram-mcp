@@ -610,11 +610,23 @@ def request_chat_history(
     before_message_id: Optional[str] = None,
     account: Optional[str] = None,
 ) -> Dict[str, Any]:
+    if not 1 <= count <= 100:
+        raise ValueError("Count must be between 1 and 100.")
+    return _history_api(
+        "POST", account,
+        json={"chat_jid": chat_jid, "count": count, "before_message_id": before_message_id},
+    )
+
+
+def get_chat_history_status(chat_jid: str, account: Optional[str] = None) -> Dict[str, Any]:
+    return _history_api("GET", account, params={"chat_jid": chat_jid})
+
+
+def _history_api(method: str, account: Optional[str], **kwargs) -> Dict[str, Any]:
     base_url = accounts.resolve_account(account)
     try:
         response = _api_request(
-            "POST", "/history", base_url, timeout=30,
-            json={"chat_jid": chat_jid, "count": count, "before_message_id": before_message_id},
+            method, "/history", base_url, timeout=25, **kwargs,
         )
     except requests.RequestException as error:
         raise ValueError(f"Could not contact the WhatsApp bridge: {error}") from error

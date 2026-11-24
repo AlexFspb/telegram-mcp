@@ -183,6 +183,11 @@ func handleStatus(client *whatsmeow.Client) http.HandlerFunc {
 		resp.PairingCode = qrState.pairingCode
 		resp.PairingError = qrState.pairingError
 		qrState.RUnlock()
+		if managedBridge() {
+			resp.JID = ""
+			resp.PairingCode = ""
+			resp.PairingError = ""
+		}
 
 		// Only include LastEventAt if non-zero
 		nanos := lastEventAtNanos.Load()
@@ -515,7 +520,7 @@ func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, tim
 	if content == "" {
 		var existing sql.NullString
 		if err := store.db.QueryRow("SELECT content FROM messages WHERE id = ? AND chat_jid = ?", id, chatJID).Scan(&existing); err == nil && existing.Valid && existing.String != "" {
-			fmt.Printf("StoreMessage: preserving existing content for %s in %s against incoming empty value\n", id, chatJID)
+			fmt.Println("Preserved existing message content during synchronization")
 		}
 	}
 
@@ -538,17 +543,17 @@ func (store *MessageStore) StoreMessage(id, chatJID, sender, content string, tim
 		(id, chat_jid, sender, content, timestamp, is_from_me, media_type, filename, url, media_key, file_sha256, file_enc_sha256, file_length)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(id, chat_jid) DO UPDATE SET
-			sender          = excluded.sender,
+			sender          = COALESCE(NULLIF(excluded.sender, ''), messages.sender),
 			content         = COALESCE(NULLIF(excluded.content, ''), messages.content),
 			timestamp       = excluded.timestamp,
 			is_from_me      = excluded.is_from_me,
-			media_type      = excluded.media_type,
-			filename        = excluded.filename,
-			url             = excluded.url,
+			media_type      = COALESCE(NULLIF(excluded.media_type, ''), messages.media_type),
+			filename        = COALESCE(NULLIF(messages.filename, ''), excluded.filename),
+			url             = COALESCE(NULLIF(excluded.url, ''), messages.url),
 			media_key       = CASE WHEN length(excluded.media_key)       > 0 THEN excluded.media_key       ELSE messages.media_key       END,
 			file_sha256     = CASE WHEN length(excluded.file_sha256)     > 0 THEN excluded.file_sha256     ELSE messages.file_sha256     END,
 			file_enc_sha256 = CASE WHEN length(excluded.file_enc_sha256) > 0 THEN excluded.file_enc_sha256 ELSE messages.file_enc_sha256 END,
-			file_length     = excluded.file_length`,
+			file_length     = COALESCE(NULLIF(excluded.file_length, 0), messages.file_length)`,
 		id, chatJID, sender, content, timestamp, isFromMe, mediaType, filename, url, mediaKey, fileSHA256, fileEncSHA256, fileLength,
 	)
 	return err
@@ -1793,7 +1798,7 @@ func sendWhatsAppMessage(client *whatsmeow.Client, messageStore *MessageStore, r
 	// Check if we have media to send
 	if mediaPath != "" {
 		// Read media file
-		mediaData, err := os.ReadFile(mediaPath)
+		mediaData, err := readOutgoingMedia(mediaPath)
 		if err != nil {
 			return false, fmt.Sprintf("Error reading media file: %v", err), http.StatusInternalServerError, nil
 		}
@@ -1995,19 +2000,19 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 
 	// Check for image message
 	if img := msg.GetImageMessage(); img != nil {
-		return "image", "image_" + time.Now().Format("20060102_150405") + ".jpg",
+		return "image", "image.jpg",
 			img.GetURL(), img.GetMediaKey(), img.GetFileSHA256(), img.GetFileEncSHA256(), img.GetFileLength()
 	}
 
 	// Check for video message
 	if vid := msg.GetVideoMessage(); vid != nil {
-		return "video", "video_" + time.Now().Format("20060102_150405") + ".mp4",
+		return "video", "video.mp4",
 			vid.GetURL(), vid.GetMediaKey(), vid.GetFileSHA256(), vid.GetFileEncSHA256(), vid.GetFileLength()
 	}
 
 	// Check for audio message
 	if aud := msg.GetAudioMessage(); aud != nil {
-		return "audio", "audio_" + time.Now().Format("20060102_150405") + ".ogg",
+		return "audio", "audio.ogg",
 			aud.GetURL(), aud.GetMediaKey(), aud.GetFileSHA256(), aud.GetFileEncSHA256(), aud.GetFileLength()
 	}
 
@@ -2015,7 +2020,7 @@ func extractMediaInfo(msg *waProto.Message) (mediaType string, filename string, 
 	if doc := msg.GetDocumentMessage(); doc != nil {
 		filename := doc.GetFileName()
 		if filename == "" {
-			filename = "document_" + time.Now().Format("20060102_150405")
+			filename = "document"
 		}
 		return "document", filename,
 			doc.GetURL(), doc.GetMediaKey(), doc.GetFileSHA256(), doc.GetFileEncSHA256(), doc.GetFileLength()
@@ -3171,7 +3176,7 @@ func handleGroupPhoto(client *whatsmeow.Client) http.HandlerFunc {
 		}
 		var avatar []byte
 		if !req.Remove {
-			data, err := os.ReadFile(req.MediaPath)
+			data, err := readOutgoingMedia(req.MediaPath)
 			if err != nil {
 				http.Error(w, fmt.Sprintf("Failed to read media file: %v", err), http.StatusBadRequest)
 				return
@@ -5702,11 +5707,9 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 			return
 		}
 
-		fmt.Println("Received request to send message", req.Message, req.MediaPath)
-
 		// Send the message
 		success, message, statusCode, candidates := sendWhatsAppMessage(client, messageStore, req.Recipient, req.Message, req.MediaPath, req.QuotedMessageID, req.Mentions)
-		fmt.Println("Message sent", success, message)
+
 		// Set response headers
 		w.Header().Set("Content-Type", "application/json")
 
@@ -6326,6 +6329,10 @@ func startRESTServer(client *whatsmeow.Client, messageStore *MessageStore, port 
 	// can send messages and read message history, so anyone who can reach the port
 	// must present a bearer token. /qr and /qr.png stay open (that's the pairing flow itself).
 	authToken := os.Getenv("API_AUTH_TOKEN")
+	if managedBridge() {
+		go serveManagedAPI(serverAddr, authToken, http.DefaultServeMux)
+		return
+	}
 	if bindAddr != "127.0.0.1" && bindAddr != "localhost" && authToken == "" {
 		fmt.Println("FATAL: BIND_ADDR is set to a non-loopback address but API_AUTH_TOKEN is not set. Refusing to start exposed without auth.")
 		os.Exit(1)
@@ -6597,7 +6604,9 @@ func main() {
 					requestPairingCode(client, pairPhone)
 				}
 				fmt.Println("\nScan this QR code with your WhatsApp app:")
-				qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
+				if !managedBridge() {
+					qrterminal.GenerateHalfBlock(evt.Code, qrterminal.L, os.Stdout)
+				}
 
 				// Generate PNG and store in memory for /qr endpoint.
 				if pngBytes, err := goqr.Encode(evt.Code, goqr.Medium, 512); err == nil {
@@ -6605,6 +6614,10 @@ func main() {
 					qrState.png = pngBytes
 					qrState.connected = false
 					qrState.Unlock()
+				}
+
+				if managedBridge() {
+					continue // QR is served through the authenticated local API only.
 				}
 
 				// Also save to disk for convenience.
@@ -6806,6 +6819,7 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 		// Normalize LID -> PN at write time
 		jid = resolveToPN(client, jid)
 		chatJID = jid.String()
+		before := syncedCount
 
 		// Get appropriate chat name by passing the history sync conversation directly
 		name := GetChatName(client, messageStore, jid, chatJID, conversation, "", logger)
@@ -6894,6 +6908,9 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 						}
 					}
 				}
+				if parseErr != nil && jid.Server == types.GroupServer {
+					sender = "" // No verified participant; keep any previously stored sender.
+				}
 				if msgID == "" {
 					continue
 				}
@@ -6937,6 +6954,9 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 					}
 				}
 			}
+		}
+		if historySync.Data.GetSyncType().String() == "ON_DEMAND" {
+			trackHistoryBatch(chatJID, syncedCount-before)
 		}
 	}
 
@@ -7038,6 +7058,7 @@ func startTranscriptionSweep(interval time.Duration) {
 				}
 			}
 			cmd := exec.Command(python, script)
+			hideChildWindow(cmd)
 			cmd.Dir = pyDir
 			// Surface the transcriber's output (its DONE summary, per-audio
 			// errors, the oversized-audio RuntimeError) in the bridge log

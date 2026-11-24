@@ -24,6 +24,8 @@ func openInDefaultApp(path string) error {
 	return exec.Command(opener, path).Start()
 }
 
+func hideChildWindow(_ *exec.Cmd) {}
+
 // processAlive reports whether pid belongs to a running process, using the
 // POSIX signal-0 probe: it performs permission and existence checks without
 // delivering anything.

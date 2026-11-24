@@ -99,6 +99,8 @@ def local_lock(name: str, timeout: float = 45):
 
 
 def ensure_service(explicit=False):  # noqa: C901
+    from windows_app import suite
+
     if explicit:
         (settings.state() / "stopped").unlink(missing_ok=True)
     elif (settings.state() / "stopped").exists():
@@ -116,8 +118,13 @@ def ensure_service(explicit=False):  # noqa: C901
             return current
         with socket.socket() as probe:
             if probe.connect_ex(("127.0.0.1", settings.port())) == 0:
-                raise RuntimeError("Локальный порт сервера занят другим приложением.")
-        if (settings.state() / "task-registered").exists():
+                if security.recorded_processes():
+                    raise RuntimeError("Сервер Telegram ещё запускается.")
+                settings.atomic_write(
+                    settings.state() / "service-settings.json",
+                    json.dumps({"port": suite.allocate_port()}),
+                )
+        if (settings.state() / "task-registered").exists() and not suite.enabled():
             result = settings.run_hidden(["schtasks", "/Run", "/TN", settings.TASK_NAME])
             if result.returncode:
                 raise RuntimeError("Windows не смогла запустить задачу Telegram MCP.")
@@ -131,6 +138,7 @@ def ensure_service(explicit=False):  # noqa: C901
                     stdout=log,
                     stderr=log,
                     cwd=settings.root(),
+                    env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},
                     creationflags=settings.CREATE_HIDDEN
                     | getattr(subprocess, "DETACHED_PROCESS", 0),
                     close_fds=True,
@@ -155,7 +163,7 @@ def stop_service():  # noqa: C901 - graceful shutdown and verified-process fallb
         except OSError:
             pass
     processes = security.recorded_processes()
-    deadline = time.monotonic() + (25 if current else 2)
+    deadline = time.monotonic() + (25 if current else 10)
     while time.monotonic() < deadline:
         if not any(process.is_running() for process in processes):
             return
@@ -406,6 +414,7 @@ def configure_environment():
 def serve():
     import logging
     from logging.handlers import RotatingFileHandler
+    from windows_app import suite
 
     log_path = settings.root() / "logs" / "backend.log"
     log_path.parent.mkdir(exist_ok=True)
@@ -467,9 +476,10 @@ def serve():
                     timeout_graceful_shutdown=5,
                 )
             )
-            threading.Thread(
-                target=_tray, args=(shutdown, tray_ready, tray_stopped), daemon=True
-            ).start()
+            if not suite.enabled():
+                threading.Thread(
+                    target=_tray, args=(shutdown, tray_ready, tray_stopped), daemon=True
+                ).start()
             try:
                 await server.serve()
             finally:

@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import io
 import queue
+from pathlib import Path
+import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
-from windows_app import VERSION, auth, security, service, settings, whatsapp_status
+from windows_app import VERSION, auth, security, service, settings, suite
 
 
 class Manager:
@@ -61,6 +63,17 @@ class Manager:
             anchor="w"
         )
         ttk.Label(outer, text=f"Версия {VERSION}").pack(anchor="w", pady=(2, 16))
+        installed_version = suite.marker().read_text(encoding="utf-8") if suite.enabled() else ""
+        if (
+            getattr(sys, "frozen", False)
+            and Path(sys.executable).resolve() != settings.executable().resolve()
+        ):
+            if not installed_version or tuple(map(int, VERSION.split("."))) > tuple(
+                map(int, installed_version.strip().split("."))
+            ):
+                self.button(
+                    outer, "Установить или обновить Telegram WhatsApp MCP", self.install_suite
+                ).pack(fill="x", pady=(0, 10))
         self.status_label = ttk.Label(
             outer, textvariable=self.state_text, font=("Segoe UI", 11, "bold"), wraplength=620
         )
@@ -78,6 +91,14 @@ class Manager:
         tabs.add(whatsapp, text="WhatsApp")
         self.whatsapp_state_text = tk.StringVar(value="Проверяю состояние WhatsApp…")
         ttk.Label(whatsapp, textvariable=self.whatsapp_state_text, wraplength=540).pack(anchor="w")
+        self.whatsapp_qr_label = ttk.Label(whatsapp)
+        self.whatsapp_qr_label.pack(pady=12)
+        self.whatsapp_qr_image = None
+        self.button(
+            whatsapp,
+            "Открыть папку для отправки файлов",
+            lambda: self.open_path(settings.root() / "files" / "WhatsApp Outbox"),
+        ).pack(fill="x", pady=5)
         if self.installed:
             tabs.select(manage)
 
@@ -144,7 +165,7 @@ class Manager:
             manage, "Открыть папку журналов", lambda: self.open_path(settings.root() / "logs")
         ).pack(fill="x", pady=5)
         self.button(manage, "Выйти из аккаунта Telegram", self.logout).pack(fill="x", pady=5)
-        self.button(manage, "Удалить Telegram MCP", self.uninstall).pack(fill="x", pady=5)
+        self.button(manage, "Удалить Telegram WhatsApp MCP", self.uninstall).pack(fill="x", pady=5)
         proxy_tab = ttk.Frame(tabs, padding=16)
         tabs.add(proxy_tab, text="Прокси")
         self.proxy_fields = {}
@@ -338,16 +359,27 @@ class Manager:
                 try:
                     with service.local_lock("backend.lock", timeout=2):
                         asyncio.run(self.authorize(method, phone))
-                    settings.register_task(autostart)
-                    settings.configure_clients(selected)
+                    with suite.prepare_install():
+                        settings.register_task(autostart)
+                        settings.configure_clients(selected)
                 except Exception:
                     # Leave stopped on failed auth, rather than opening the session twice.
                     raise
             service.ensure_service(explicit=True)
+            suite.start_tray()
 
         self.work(
             action,
             "Установка завершена. Перезапустите выбранные приложения, чтобы они загрузили подключение.",
+        )
+
+    def install_suite(self):
+        from windows_entry import upgrade_current
+
+        selected, autostart = self.selected_clients(), self.autostart.get()
+        self.work(
+            lambda: upgrade_current(selected, autostart),
+            "Установка завершена. Перезапустите Codex и Claude.",
         )
 
     def reconfigure(self):
@@ -382,8 +414,8 @@ class Manager:
 
     def uninstall(self):
         if not messagebox.askyesno(
-            "Telegram MCP",
-            "Удалить программу, настройки MCP и завершить сеанс? Скачанные файлы сохранятся.",
+            "Telegram WhatsApp MCP",
+            "Удалить приложение и настройки MCP? История и привязка WhatsApp сохранятся.",
             parent=self.window,
         ):
             return
@@ -392,11 +424,10 @@ class Manager:
             import os
 
             with service.local_lock("bootstrap.lock", timeout=180):
+                suite.stop_tray()
                 service.stop_service()
-                with service.local_lock("backend.lock", timeout=2):
-                    if settings.env_path().exists():
-                        asyncio.run(auth.logout())
                 settings.unregister()
+                suite.marker().unlink(missing_ok=True)
                 security.stop_bridges()
                 settings.schedule_binary_removal(os.getpid())
             self.events.put(("exit",))
@@ -472,11 +503,12 @@ class Manager:
                     self.whatsapp_state_text.set(
                         {
                             "unavailable": "Мост WhatsApp недоступен.",
-                            "pairing_required": "WhatsApp ожидает привязки устройства.",
+                            "pairing_required": "Отсканируйте QR-код в WhatsApp на телефоне. Откройте «Связанные устройства» → «Привязать устройство».",
                             "reconnecting": "Мост WhatsApp восстанавливает соединение.",
                             "connected": "WhatsApp подключён.",
                         }[event[1]]
                     )
+                    self.display_whatsapp_qr(event[2])
         except queue.Empty:
             pass
         self.window.after(100, self.poll)
@@ -492,13 +524,33 @@ class Manager:
         self.window.after(2500, self.refresh_status)
 
     def refresh_whatsapp_status(self):
+        raise_window = settings.state() / "show-settings"
+        if raise_window.exists():
+            raise_window.unlink(missing_ok=True)
+            self.window.deiconify()
+            self.window.lift()
         if not self.whatsapp_status_pending:
             self.whatsapp_status_pending = True
-            threading.Thread(
-                target=lambda: self.events.put(("whatsapp", whatsapp_status.status())),
-                daemon=True,
-            ).start()
+
+            def read():
+                state = suite.status()
+                self.events.put(
+                    ("whatsapp", state, suite.qr() if state == "pairing_required" else None)
+                )
+
+            threading.Thread(target=read, daemon=True).start()
         self.window.after(2500, self.refresh_whatsapp_status)
+
+    def display_whatsapp_qr(self, image):
+        if image:
+            from PIL import Image, ImageTk
+
+            qr = Image.open(io.BytesIO(image)).resize((245, 245), Image.Resampling.NEAREST)
+            self.whatsapp_qr_image = ImageTk.PhotoImage(qr)
+            self.whatsapp_qr_label.configure(image=self.whatsapp_qr_image)
+        elif self.whatsapp_qr_image is not None:
+            self.whatsapp_qr_label.configure(image="")
+            self.whatsapp_qr_image = None
 
     def run(self):
         self.window.mainloop()
@@ -512,4 +564,10 @@ class Manager:
 
 
 def main():
-    Manager().run()
+    try:
+        with service.local_lock("settings-window.lock", timeout=0):
+            Manager().run()
+    except RuntimeError as error:
+        if str(error) != "Другой процесс выполняет запуск сервера.":
+            raise
+        settings.atomic_write(settings.state() / "show-settings", "1\n")

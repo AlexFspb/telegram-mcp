@@ -4,6 +4,7 @@ from whatsapp import (
     search_contacts as whatsapp_search_contacts,
     list_messages as whatsapp_list_messages,
     request_chat_history as whatsapp_request_chat_history,
+    get_chat_history_status as whatsapp_get_chat_history_status,
     list_chats as whatsapp_list_chats,
     get_chat as whatsapp_get_chat,
     get_direct_chat_by_contact as whatsapp_get_direct_chat_by_contact,
@@ -112,9 +113,14 @@ def request_chat_history(
     Use a chat JID from list_chats. By default the request starts before the
     oldest locally stored message. Specify a stored message ID to fill a gap.
     A request accepts 1–100 messages. The phone decides what to return and may
-    respond asynchronously. Use list_messages again after the request.
+    respond asynchronously. Use get_chat_history_status and then list_messages.
     """
     return whatsapp_request_chat_history(chat_jid, count, before_message_id, account)
+
+@mcp.tool()
+def get_chat_history_status(chat_jid: str, account: Optional[str] = None) -> Dict[str, Any]:
+    """Check the last history request for this chat. No response does not prove the history is complete."""
+    return whatsapp_get_chat_history_status(chat_jid, account)
 
 @mcp.tool()
 def list_chats(
