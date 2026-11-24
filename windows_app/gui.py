@@ -9,13 +9,13 @@ from pathlib import Path
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, scrolledtext, simpledialog, ttk
 
-from windows_app import VERSION, auth, security, service, settings, suite
+from windows_app import VERSION, auth, help_text, security, service, settings, suite
 
 
 class Manager:
-    def __init__(self):
+    def __init__(self, section="settings"):
         self.window = tk.Tk()
         self.window.title("Telegram WhatsApp MCP")
         self.window.geometry("680x730")
@@ -83,6 +83,7 @@ class Manager:
 
         tabs = ttk.Notebook(outer)
         tabs.pack(fill="both", expand=True, pady=14)
+        self.tabs = tabs
         connect = ttk.Frame(tabs, padding=16)
         manage = ttk.Frame(tabs, padding=16)
         whatsapp = ttk.Frame(tabs, padding=16)
@@ -185,6 +186,9 @@ class Manager:
                 show="●" if key.endswith("PASSWORD") else "",
             ).pack(fill="x", pady=(4, 10))
         self.button(proxy_tab, "Сохранить прокси", self.save_proxy).pack(fill="x", pady=10)
+        self.help_tab = self.build_help(tabs)
+        if section == "help":
+            tabs.select(self.help_tab)
         ttk.Label(
             manage, text="API-данные и сеанс Telegram хранятся локально:", wraplength=530
         ).pack(anchor="w", pady=(22, 5))
@@ -200,6 +204,32 @@ class Manager:
         self.window.after(100, self.poll)
         self.window.after(150, self.refresh_status)
         self.window.after(150, self.refresh_whatsapp_status)
+
+    def build_help(self, tabs):
+        import webbrowser
+
+        tab = ttk.Frame(tabs, padding=12)
+        tabs.add(tab, text="Справка")
+        links = ttk.Frame(tab)
+        links.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(
+            links,
+            text="Открыть my.telegram.org",
+            command=lambda: webbrowser.open("https://my.telegram.org/apps"),
+        ).pack(side="left")
+        ttk.Button(
+            links,
+            text="Открыть журналы",
+            command=lambda: self.open_path(settings.root() / "logs"),
+        ).pack(side="right")
+        text = scrolledtext.ScrolledText(tab, wrap="word", font=("Segoe UI", 11), padx=8, pady=8)
+        text.pack(fill="both", expand=True)
+        text.tag_configure("heading", font=("Segoe UI", 11, "bold"))
+        for heading, instructions in help_text.SECTIONS:
+            text.insert("end", heading + "\n", "heading")
+            text.insert("end", instructions + "\n\n")
+        text.configure(state="disabled")
+        return tab
         self.update_buttons()
 
     def button(self, parent, text, action):
@@ -527,7 +557,10 @@ class Manager:
     def refresh_whatsapp_status(self):
         raise_window = settings.state() / "show-settings"
         if raise_window.exists():
+            section = raise_window.read_text(encoding="utf-8").strip()
             raise_window.unlink(missing_ok=True)
+            if section == "help":
+                self.tabs.select(self.help_tab)
             self.window.deiconify()
             self.window.lift()
         if not self.whatsapp_status_pending:
@@ -564,11 +597,11 @@ class Manager:
         self.window.destroy()
 
 
-def main():
+def main(section="settings"):
     try:
         with service.local_lock("settings-window.lock", timeout=0):
-            Manager().run()
+            Manager(section).run()
     except RuntimeError as error:
         if str(error) != "Другой процесс выполняет запуск сервера.":
             raise
-        settings.atomic_write(settings.state() / "show-settings", "1\n")
+        settings.atomic_write(settings.state() / "show-settings", section + "\n")

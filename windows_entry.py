@@ -9,12 +9,10 @@ import shutil
 import sys
 from tempfile import TemporaryDirectory
 
-from windows_app import settings, service, suite, windows_stdio
+from windows_app import VERSION, settings, service, suite, windows_stdio
 
 
 def upgrade_current(selected=None, autostart=None):
-    from windows_app import VERSION
-
     settings.prepare()
     saved = settings.options()
     selected = (
@@ -109,6 +107,7 @@ def main():
     parser.add_argument("--stdio", action="store_true")
     parser.add_argument("--whatsapp-stdio", action="store_true")
     parser.add_argument("--suite-tray", action="store_true")
+    parser.add_argument("--show-help", action="store_true")
     parser.add_argument("--status", action="store_true")
     parser.add_argument("--start", action="store_true")
     parser.add_argument("--stop", action="store_true")
@@ -120,6 +119,7 @@ def main():
         import tkinter
         from importlib import metadata
         from telegram_mcp.install_guard import assert_safe_distribution
+        from windows_app import help_text
 
         assert_safe_distribution()
         interpreter = tkinter.Tcl()  # Tcl only: no window or screen access.
@@ -137,6 +137,7 @@ def main():
                     "whatsapp_bridge_bundled": (
                         suite.runtime_root() / "whatsapp-bin" / "whatsapp-bridge.exe"
                     ).is_file(),
+                    "help_sections": [title for title, _ in help_text.SECTIONS],
                     "pe_subsystem": (
                         windows_stdio.pe_subsystem(Path(sys.executable))
                         if getattr(sys, "frozen", False)
@@ -167,7 +168,7 @@ def main():
     else:
         from windows_app.gui import main as gui_main
 
-        gui_main()
+        gui_main("help" if args.show_help else "settings")
 
 
 if __name__ == "__main__":

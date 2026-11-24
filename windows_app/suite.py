@@ -361,6 +361,7 @@ def _run_tray(pystray, Image, ImageDraw):
             pystray.MenuItem(
                 "Настройки и состояние", lambda: launch(settings.command()), default=True
             ),
+            pystray.MenuItem("Справка", lambda: launch(settings.command("--show-help"))),
             pystray.MenuItem("Выход", quit_app),
         ),
     )
