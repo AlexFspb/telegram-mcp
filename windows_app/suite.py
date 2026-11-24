@@ -338,7 +338,7 @@ def _run_tray(pystray, Image, ImageDraw):
             if exit_file.exists():
                 icon.stop()
                 return
-            telegram = bool(service.status())
+            telegram = (service.status() or {}).get("connected") is True
             whatsapp = status() == "connected"
             icon.title = (
                 f"Telegram {'✓' if telegram else '—'} · WhatsApp {'✓' if whatsapp else '—'}"

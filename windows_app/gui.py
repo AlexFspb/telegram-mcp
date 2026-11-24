@@ -333,8 +333,13 @@ class Manager:
     def start_server(self):
         if not self.status_known or self.backend_active:
             return
+
+        def start():
+            service.ensure_service(explicit=True)
+            suite.start_tray()
+
         self.work(
-            lambda: service.ensure_service(explicit=True),
+            start,
             "Сервер запущен. Telegram готов к работе.",
             service_action="start",
         )

@@ -20,7 +20,8 @@ uses the QR code on its own tab. An update can copy the WhatsApp account and
 history from the previous local Windows installation. The original database
 files remain in that installation folder.
 
-One tray icon opens the settings and shows the state of both services. Closing
+One tray icon opens the settings and shows the state of both services. Its
+**Справка** menu opens the local sign-in and troubleshooting guide. Closing
 settings leaves the services running. Use the tray menu to exit. The program
 uses a GUI executable and starts the WhatsApp bridge without a console.
 
