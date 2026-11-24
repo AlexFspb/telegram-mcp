@@ -412,7 +412,7 @@ def configure_clients(selected: list[str], paths: dict | None = None) -> list[st
 def configure_whatsapp(text, client, merge):
     from windows_app import suite
 
-    parsed = tomllib.loads(text) if client == "codex" else json.loads(text)
+    parsed = tomllib.loads(text) if client == "codex" else json.loads(text or "{}")
     server_map = parsed.get("mcp_servers" if client == "codex" else "mcpServers", {})
     old = server_map.get("whatsapp", {})
     invocation = command("--whatsapp-stdio")

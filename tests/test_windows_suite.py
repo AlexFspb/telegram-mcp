@@ -63,3 +63,14 @@ def test_install_rolls_back_a_failed_migration(tmp_path, monkeypatch):
     assert not suite.enabled()
     assert (source / "messages.db").is_file()
     assert list(suite.data_root().glob("migration-backup-*/messages.db"))
+
+
+def test_whatsapp_only_setup_writes_both_empty_claude_configs(tmp_path, monkeypatch):
+    monkeypatch.setenv("ALEX_TELEGRAM_MCP_HOME", str(tmp_path / "suite"))
+    settings.atomic_write(suite.marker(), "1.1.0")
+    paths = {name: tmp_path / (name + ".json") for name in ("claude-desktop", "claude-code")}
+    settings.configure_clients(list(paths), paths)
+    for path in paths.values():
+        servers = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]
+        assert set(servers) == {"whatsapp"}
+        assert servers["whatsapp"]["args"][-1] == "--whatsapp-stdio"
