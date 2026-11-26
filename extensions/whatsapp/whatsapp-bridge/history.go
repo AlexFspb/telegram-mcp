@@ -20,7 +20,15 @@ type historyProgress struct {
 	Requested time.Time `json:"requested_at,omitzero"`
 	Received  time.Time `json:"received_at,omitzero"`
 	Count     int       `json:"received_count"`
+	Message   string    `json:"message,omitempty"`
 	usedLID   bool
+}
+
+func historyAnchorRequired() historyProgress {
+	return historyProgress{
+		Status:  "anchor_required",
+		Message: "To request older history, the bridge needs a real message from this chat. Keep it connected and retry after a new message arrives.",
+	}
 }
 
 var historyRequests = struct {
@@ -97,6 +105,29 @@ func findHistoryAnchor(ctx context.Context, db *sql.DB, jid types.JID, messageID
 	return anchor, err
 }
 
+func getHistoryProgress(ctx context.Context, db *sql.DB, jid types.JID) (historyProgress, error) {
+	historyRequests.Lock()
+	entry, found := historyRequests.chats[jid.String()]
+	historyRequests.Unlock()
+	if found {
+		if entry.Status == "requested" && time.Since(entry.Requested) >= historyWait {
+			entry.Status = "no_response"
+		}
+		return entry, nil
+	}
+	var hasAnchor bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(
+		SELECT 1 FROM messages WHERE chat_jid = ? AND id != '' AND timestamp IS NOT NULL
+	)`, jid.String()).Scan(&hasAnchor)
+	if err != nil {
+		return historyProgress{}, err
+	}
+	if !hasAnchor {
+		return historyAnchorRequired(), nil
+	}
+	return historyProgress{Status: "idle"}, nil
+}
+
 func handleHistoryRequest(client *whatsmeow.Client, db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost && r.Method != http.MethodGet {
@@ -132,20 +163,21 @@ func handleHistoryRequest(client *whatsmeow.Client, db *sql.DB) http.HandlerFunc
 		wireJID := jid.ToNonAD()
 		jid = resolveToPN(client, jid.ToNonAD())
 		if r.Method == http.MethodGet {
-			historyRequests.Lock()
-			entry, found := historyRequests.chats[jid.String()]
-			historyRequests.Unlock()
-			if !found {
-				entry.Status = "idle"
-			} else if entry.Status == "requested" && time.Since(entry.Requested) >= historyWait {
-				entry.Status = "no_response"
+			entry, err := getHistoryProgress(ctx, db, jid)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "Could not read the local history")
+				return
 			}
 			writeJSON(w, entry)
 			return
 		}
 		anchor, err := findHistoryAnchor(ctx, db, jid, req.BeforeMessageID)
 		if errors.Is(err, sql.ErrNoRows) {
-			writeJSONError(w, http.StatusNotFound, "No matching stored message to start the history request")
+			if req.BeforeMessageID != "" {
+				writeJSONError(w, http.StatusNotFound, "The requested before_message_id is not stored in this chat")
+				return
+			}
+			writeJSON(w, historyAnchorRequired())
 			return
 		}
 		if err != nil {

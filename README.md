@@ -30,7 +30,10 @@ Both APIs listen on loopback and require tokens. MCP clients verify the
 installation certificate without changing the Windows certificate store.
 For WhatsApp file sends, place the file in **WhatsApp Outbox** using the
 folder link on the WhatsApp tab. Older history can be requested one chat at a
-time. The phone decides how much history it returns.
+time once the bridge has stored a real message in that chat. An
+`anchor_required` result means there is no usable local message yet. Keep the
+bridge connected and retry after the next message arrives. The phone decides
+how much history it returns.
 
 To build the local x64 test installer, use PowerShell from the project folder.
 

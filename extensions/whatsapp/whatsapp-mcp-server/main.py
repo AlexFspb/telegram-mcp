@@ -11,6 +11,7 @@ from whatsapp import (
     get_contact_chats as whatsapp_get_contact_chats,
     get_last_interaction as whatsapp_get_last_interaction,
     get_message_context as whatsapp_get_message_context,
+    chat_to_public_dict as whatsapp_chat_to_public_dict,
     message_to_public_dict as whatsapp_message_to_public_dict,
     send_message as whatsapp_send_message,
     send_file as whatsapp_send_file,
@@ -114,12 +115,18 @@ def request_chat_history(
     oldest locally stored message. Specify a stored message ID to fill a gap.
     A request accepts 1–100 messages. The phone decides what to return and may
     respond asynchronously. Use get_chat_history_status and then list_messages.
+    If the result is anchor_required, wait for the bridge to receive a real
+    message from the chat before retrying. Do not send a message automatically.
     """
     return whatsapp_request_chat_history(chat_jid, count, before_message_id, account)
 
 @mcp.tool()
 def get_chat_history_status(chat_jid: str, account: Optional[str] = None) -> Dict[str, Any]:
-    """Check the last history request for this chat. No response does not prove the history is complete."""
+    """Check the last history request or whether the bridge still needs a first message.
+
+    An anchor_required result means the bridge must receive a real message from
+    this chat first. A no_response result does not establish that history is complete.
+    """
     return whatsapp_get_chat_history_status(chat_jid, account)
 
 @mcp.tool()
@@ -149,10 +156,10 @@ def list_chats(
         sort_by=sort_by,
         account=account
     )
-    return chats
+    return [whatsapp_chat_to_public_dict(chat) for chat in chats]
 
 @mcp.tool()
-def get_chat(chat_jid: str, include_last_message: bool = True, account: Optional[str] = None) -> Dict[str, Any]:
+def get_chat(chat_jid: str, include_last_message: bool = True, account: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Get WhatsApp chat metadata by JID.
 
     Args:
@@ -161,10 +168,10 @@ def get_chat(chat_jid: str, include_last_message: bool = True, account: Optional
         account: Optional account alias to use (defaults to primary account)
     """
     chat = whatsapp_get_chat(chat_jid, include_last_message, account=account)
-    return chat
+    return whatsapp_chat_to_public_dict(chat) if chat is not None else None
 
 @mcp.tool()
-def get_direct_chat_by_contact(sender_phone_number: str, account: Optional[str] = None) -> Dict[str, Any]:
+def get_direct_chat_by_contact(sender_phone_number: str, account: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Get WhatsApp chat metadata by sender phone number.
 
     Args:
@@ -172,7 +179,7 @@ def get_direct_chat_by_contact(sender_phone_number: str, account: Optional[str] 
         account: Optional account alias to use (defaults to primary account)
     """
     chat = whatsapp_get_direct_chat_by_contact(sender_phone_number, account=account)
-    return chat
+    return whatsapp_chat_to_public_dict(chat) if chat is not None else None
 
 @mcp.tool()
 def get_contact_chats(jid: str, limit: int = 20, page: int = 0, account: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -185,7 +192,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0, account: Optiona
         account: Optional account alias to use (defaults to primary account)
     """
     chats = whatsapp_get_contact_chats(jid, limit, page, account=account)
-    return chats
+    return [whatsapp_chat_to_public_dict(chat) for chat in chats]
 
 @mcp.tool()
 def get_last_interaction(jid: str, account: Optional[str] = None) -> str:

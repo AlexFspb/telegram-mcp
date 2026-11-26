@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import sqlite3
 import time
 
 from mcp import ClientSession, StdioServerParameters
@@ -51,6 +52,15 @@ async def test_whatsapp_frozen_uses_authenticated_local_tls(tmp_path, monkeypatc
             assert bridge.poll() is None and time.monotonic() < deadline
             await asyncio.sleep(0.1)
         assert suite.status() == "pairing_required"
+        chat_jid = "fixture-chat@g.us"
+        stamp = "2026-11-20T10:20:00Z"
+        with sqlite3.connect(suite.data_root() / "store" / "messages.db") as db:
+            db.execute("INSERT INTO chats VALUES (?, ?, ?)", (chat_jid, "Teststraße 34", stamp))
+            db.execute(
+                "INSERT INTO messages (id, chat_jid, content, timestamp, is_from_me) "
+                "VALUES (?, ?, ?, ?, ?)",
+                ("fixture-message", chat_jid, "Archived fixture", stamp, True),
+            )
         for headers, path, expected in (
             ({}, "/qr.png", 401),
             (
@@ -81,6 +91,28 @@ async def test_whatsapp_frozen_uses_authenticated_local_tls(tmp_path, monkeypatc
                     result = await session.call_tool("get_bridge_status")
                     assert not result.isError
                     assert "logged_in" in str(result.content)
+                    for include in (False, True):
+                        listing = await session.call_tool(
+                            "list_chats",
+                            {
+                                "query": "Teststraße 34",
+                                "limit": 1,
+                                "include_last_message": include,
+                            },
+                        )
+                        details = await session.call_tool(
+                            "get_chat", {"chat_jid": chat_jid, "include_last_message": include}
+                        )
+                        assert not listing.isError, listing.content
+                        assert not details.isError, details.content
+                        chat = details.structuredContent["result"]
+                        assert listing.structuredContent["result"] == [chat]
+                        assert chat["jid"] == chat_jid and chat["name"] == "Teststraße 34"
+                        assert chat["last_message_time"] == "2026-11-20T10:20:00+00:00"
+                        assert chat["last_message"] == ("Archived fixture" if include else None)
+                    missing = await session.call_tool("get_chat", {"chat_jid": "unknown@g.us"})
+                    assert not missing.isError, missing.content
+                    assert missing.structuredContent["result"] is None
     finally:
         if bridge.poll() is None:
             bridge.terminate()

@@ -82,6 +82,28 @@ func TestHistoryRequestSuppressesDuplicateAndTracksBatch(t *testing.T) {
 	}
 }
 
+func TestHistoryProgressWaitsForAStoredAnchor(t *testing.T) {
+	store := setupPollStore(t)
+	jid := types.NewJID("history-empty-test", types.GroupServer)
+	when := time.Now()
+	if err := store.StoreChat(jid.String(), "fixture", when); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	progress, err := getHistoryProgress(ctx, store.db, jid)
+	if err != nil || progress.Status != "anchor_required" || progress.Message == "" {
+		t.Fatalf("expected instructions for a missing anchor: %+v, %v", progress, err)
+	}
+	if err := store.StoreMessage("first-message", jid.String(), "sender", "content", when,
+		false, "", "", "", nil, nil, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	progress, err = getHistoryProgress(ctx, store.db, jid)
+	if err != nil || progress.Status != "idle" {
+		t.Fatalf("expected idle once an anchor arrives: %+v, %v", progress, err)
+	}
+}
+
 func TestHistoryKeepsCachedAttachmentAndSender(t *testing.T) {
 	store := setupPollStore(t)
 	const chat, message = "history-store-test@g.us", "test-image"

@@ -224,6 +224,18 @@ class Chat:
         """Determine if chat is a group based on JID pattern."""
         return self.jid.endswith("@g.us")
 
+def chat_to_public_dict(chat: Chat) -> Dict[str, Any]:
+    """Expose the sanitized chat fields as JSON-compatible values."""
+    return {
+        "jid": chat.jid,
+        "name": chat.name,
+        "last_message_time": chat.last_message_time.isoformat() if chat.last_message_time else None,
+        "last_message": chat.last_message,
+        "last_sender_name": chat.last_sender_name,
+        "last_is_from_me": chat.last_is_from_me,
+    }
+
+
 @dataclass
 class Contact:
     phone_number: str
