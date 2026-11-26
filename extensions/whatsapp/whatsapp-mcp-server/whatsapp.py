@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 import unicodedata
 from datetime import datetime
 from dataclasses import dataclass, field
@@ -624,9 +625,26 @@ def request_chat_history(
 ) -> Dict[str, Any]:
     if not 1 <= count <= 100:
         raise ValueError("Count must be between 1 and 100.")
-    return _history_api(
-        "POST", account,
-        json={"chat_jid": chat_jid, "count": count, "before_message_id": before_message_id},
+    payload = {"chat_jid": chat_jid, "count": count, "before_message_id": before_message_id}
+    result = _history_api("POST", account, json=payload)
+    if (
+        result.get("status") == "anchor_required"
+        and not before_message_id
+        and _can_bootstrap_group(chat_jid, account)
+    ):
+        from desktop_history import find_group_history_anchor
+
+        anchor = find_group_history_anchor(chat_jid)
+        if anchor:
+            result = _history_api("POST", account, json={**payload, "desktop_anchor": anchor})
+    return result
+
+
+def _can_bootstrap_group(chat_jid, account):
+    return (
+        account is None
+        and os.environ.get("WHATSAPP_MANAGED") == "1"
+        and bool(chat_jid and chat_jid.endswith("@g.us"))
     )
 
 
@@ -697,6 +715,24 @@ def list_messages(
     result = _api_post("/messages", payload, base_url)
     if result is None:
         return ""
+
+    if not result.get("messages") and page == 0 and _can_bootstrap_group(chat_jid, account):
+        try:
+            progress = get_chat_history_status(chat_jid, account)
+            if progress.get("status") == "anchor_required":
+                progress = request_chat_history(chat_jid, count=100, account=account)
+            if progress.get("status") == "requested":
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    time.sleep(0.5)
+                    updated = _api_post("/messages", payload, base_url, timeout=3)
+                    if updated and updated.get("messages"):
+                        result = updated
+                        break
+                else:
+                    return "WhatsApp is synchronizing this group. Check get_chat_history_status and try again."
+        except ValueError as error:
+            logger.warning("Automatic group history request was not completed: %s", error)
 
     messages = [_message_from_dict(m) for m in result.get("messages", [])]
 

@@ -104,6 +104,23 @@ func TestHistoryProgressWaitsForAStoredAnchor(t *testing.T) {
 	}
 }
 
+func TestDesktopHistoryAnchorRequiresAGroupAndValidMetadata(t *testing.T) {
+	now := time.Now()
+	jid := types.NewJID("fixture", types.GroupServer)
+	anchor := &desktopHistoryAnchor{ID: "GROUP1234", Timestamp: now.Unix()}
+	info, ok := anchor.messageInfo(jid, now)
+	if !ok || info.Chat != jid || info.IsFromMe || info.ID != anchor.ID {
+		t.Fatalf("unexpected desktop anchor: %+v", info)
+	}
+	if _, ok := anchor.messageInfo(types.NewJID("fixture", types.DefaultUserServer), now); ok {
+		t.Fatal("accepted a desktop cursor for a private chat")
+	}
+	anchor.Timestamp = now.Add(time.Hour).Unix()
+	if _, ok := anchor.messageInfo(jid, now); ok {
+		t.Fatal("accepted a future timestamp")
+	}
+}
+
 func TestHistoryKeepsCachedAttachmentAndSender(t *testing.T) {
 	store := setupPollStore(t)
 	const chat, message = "history-store-test@g.us", "test-image"

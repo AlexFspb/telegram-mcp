@@ -35,9 +35,9 @@ if not whatsapp_bridge.is_file():
 data = metadata + [(str(provenance), metadata_destination)]
 data += [
     (str(whatsapp_source / name), "extensions/whatsapp/whatsapp-mcp-server")
-    for name in ("accounts.py", "audio.py", "db_path.py", "main.py", "whatsapp.py")
+    for name in ("accounts.py", "audio.py", "db_path.py", "desktop_history.py", "main.py", "whatsapp.py")
 ]
-hidden = ["pystray._win32", "requests"]
+hidden = ["pystray._win32", "requests", "ccl_chromium_reader.ccl_chromium_indexeddb"]
 for package in ("telegram_mcp", "windows_app"):
     for file in (source / package).rglob("*.py"):
         parts = list(file.relative_to(source).with_suffix("").parts)

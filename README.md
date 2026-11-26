@@ -31,15 +31,17 @@ installation certificate without changing the Windows certificate store.
 For WhatsApp file sends, place the file in **WhatsApp Outbox** using the
 folder link on the WhatsApp tab. Older history can be requested one chat at a
 time once the bridge has stored a real message in that chat. An
-`anchor_required` result means there is no usable local message yet. Keep the
-bridge connected and retry after the next message arrives. The phone decides
-how much history it returns.
+empty group can also use the read-only message cursor in the installed
+WhatsApp Desktop cache. The first search in that group tries this automatically.
+An `anchor_required` result means neither source supplied a cursor. The phone
+decides how much history it returns.
 
 To build the local x64 test installer, use PowerShell from the project folder.
 
 ```powershell
 uv sync --frozen --extra windows --group windows-build
 uv pip install --python .venv/Scripts/python.exe "requests>=2.32.5,<3"
+uv pip install --python .venv/Scripts/python.exe "git+https://github.com/cclgroupltd/ccl_chromium_reader.git@7a01b07dc5205a9c12004f2c9eabce0bb4697860"
 New-Item -ItemType Directory -Force build | Out-Null
 Push-Location extensions/whatsapp/whatsapp-bridge
 $env:CGO_ENABLED = '0'

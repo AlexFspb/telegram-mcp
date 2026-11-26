@@ -40,7 +40,6 @@ import (
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/appstate"
 	waProto "go.mau.fi/whatsmeow/binary/proto"
-	"go.mau.fi/whatsmeow/proto/waCompanionReg"
 	"go.mau.fi/whatsmeow/proto/waMmsRetry"
 	"go.mau.fi/whatsmeow/store"
 	"go.mau.fi/whatsmeow/store/sqlstore"
@@ -275,6 +274,13 @@ func NewMessageStore() (*MessageStore, error) {
 			jid TEXT PRIMARY KEY,
 			name TEXT,
 			last_message_time TIMESTAMP
+		);
+
+		CREATE TABLE IF NOT EXISTS history_anchors (
+			chat_jid TEXT PRIMARY KEY,
+			id TEXT NOT NULL,
+			timestamp INTEGER NOT NULL,
+			is_from_me BOOLEAN NOT NULL
 		);
 
 		CREATE TABLE IF NOT EXISTS messages (
@@ -6510,11 +6516,9 @@ func main() {
 	// Request a full history sync on pairing (only fires on a fresh QR scan).
 	// WhatsApp delivers up to this window as events.HistorySync after login.
 	store.DeviceProps.RequireFullSync = proto.Bool(true)
-	store.DeviceProps.HistorySyncConfig = &waCompanionReg.DeviceProps_HistorySyncConfig{
-		FullSyncDaysLimit:   proto.Uint32(365),
-		FullSyncSizeMbLimit: proto.Uint32(10240),
-		StorageQuotaMb:      proto.Uint32(10240),
-	}
+	store.DeviceProps.HistorySyncConfig.FullSyncDaysLimit = proto.Uint32(365)
+	store.DeviceProps.HistorySyncConfig.FullSyncSizeMbLimit = proto.Uint32(10240)
+	store.DeviceProps.HistorySyncConfig.StorageQuotaMb = proto.Uint32(10240)
 
 	// Create client instance
 	client := whatsmeow.NewClient(deviceStore, logger)
@@ -6867,6 +6871,16 @@ func handleHistorySync(client *whatsmeow.Client, messageStore *MessageStore, his
 
 				// Skip messages with no content and no media
 				if content == "" && mediaType == "" {
+					// WhatsApp Desktop also retains real message keys for system
+					// events with no message body, such as a group member leaving.
+					key := msg.Message.GetKey()
+					ts := msg.Message.GetMessageTimestamp()
+					if jid.Server == types.GroupServer && key.GetID() != "" && ts > 0 &&
+						(key.GetRemoteJID() == "" || key.GetRemoteJID() == chatJID) {
+						if err := messageStore.rememberHistoryAnchor(chatJID, key.GetID(), int64(ts), key.GetFromMe()); err != nil {
+							logger.Warnf("Failed to retain history anchor: %v", err)
+						}
+					}
 					continue
 				}
 

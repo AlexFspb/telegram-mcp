@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -73,9 +74,48 @@ func historyTimestamp(column string) string {
 }
 
 type historyRequest struct {
-	ChatJID         string `json:"chat_jid"`
-	Count           *int   `json:"count"`
-	BeforeMessageID string `json:"before_message_id"`
+	ChatJID         string                `json:"chat_jid"`
+	Count           *int                  `json:"count"`
+	BeforeMessageID string                `json:"before_message_id"`
+	DesktopAnchor   *desktopHistoryAnchor `json:"desktop_anchor"`
+}
+
+type desktopHistoryAnchor struct {
+	ID        string `json:"id"`
+	Timestamp int64  `json:"timestamp"`
+}
+
+func (anchor *desktopHistoryAnchor) messageInfo(jid types.JID, now time.Time) (types.MessageInfo, bool) {
+	if anchor == nil || jid.Server != types.GroupServer || len(anchor.ID) < 8 || len(anchor.ID) > 80 ||
+		strings.IndexFunc(anchor.ID, func(r rune) bool {
+			return !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
+		}) != -1 || anchor.Timestamp <= 0 || anchor.Timestamp > now.Add(5*time.Minute).Unix() {
+		return types.MessageInfo{}, false
+	}
+	return types.MessageInfo{
+		MessageSource: types.MessageSource{Chat: jid, IsGroup: true},
+		ID:            anchor.ID, Timestamp: time.Unix(anchor.Timestamp, 0),
+	}, true
+}
+
+func (store *MessageStore) rememberHistoryAnchor(jid string, id string, timestamp int64, fromMe bool) error {
+	_, err := store.db.Exec(`INSERT INTO history_anchors (chat_jid, id, timestamp, is_from_me)
+		VALUES (?, ?, ?, ?) ON CONFLICT(chat_jid) DO UPDATE SET
+		id=excluded.id, timestamp=excluded.timestamp, is_from_me=excluded.is_from_me
+		WHERE excluded.timestamp > history_anchors.timestamp`, jid, id, timestamp, fromMe)
+	return err
+}
+
+func findKnownHistoryAnchor(ctx context.Context, db *sql.DB, jid types.JID, messageID string) (types.MessageInfo, error) {
+	anchor, err := findHistoryAnchor(ctx, db, jid, messageID)
+	if !errors.Is(err, sql.ErrNoRows) || messageID != "" {
+		return anchor, err
+	}
+	var timestamp int64
+	err = db.QueryRowContext(ctx, `SELECT id, timestamp, is_from_me FROM history_anchors WHERE chat_jid=?`, jid.String()).
+		Scan(&anchor.ID, &timestamp, &anchor.IsFromMe)
+	anchor.Timestamp = time.Unix(timestamp, 0)
+	return anchor, err
 }
 
 func (store *MessageStore) storeHistoryChat(jid, name string, timestamp time.Time) error {
@@ -118,7 +158,8 @@ func getHistoryProgress(ctx context.Context, db *sql.DB, jid types.JID) (history
 	var hasAnchor bool
 	err := db.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM messages WHERE chat_jid = ? AND id != '' AND timestamp IS NOT NULL
-	)`, jid.String()).Scan(&hasAnchor)
+		UNION ALL SELECT 1 FROM history_anchors WHERE chat_jid = ?
+	)`, jid.String(), jid.String()).Scan(&hasAnchor)
 	if err != nil {
 		return historyProgress{}, err
 	}
@@ -171,7 +212,14 @@ func handleHistoryRequest(client *whatsmeow.Client, db *sql.DB) http.HandlerFunc
 			writeJSON(w, entry)
 			return
 		}
-		anchor, err := findHistoryAnchor(ctx, db, jid, req.BeforeMessageID)
+		anchor, err := findKnownHistoryAnchor(ctx, db, jid, req.BeforeMessageID)
+		anchorSource := "bridge"
+		if errors.Is(err, sql.ErrNoRows) && req.BeforeMessageID == "" && managedBridge() {
+			if candidate, ok := req.DesktopAnchor.messageInfo(jid, time.Now()); ok {
+				anchor, err = candidate, nil
+				anchorSource = "whatsapp_desktop"
+			}
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			if req.BeforeMessageID != "" {
 				writeJSONError(w, http.StatusNotFound, "The requested before_message_id is not stored in this chat")
@@ -210,6 +258,7 @@ func handleHistoryRequest(client *whatsmeow.Client, db *sql.DB) http.HandlerFunc
 			"status": "requested", "requested_count": count,
 			"before_message_id": anchor.ID,
 			"before":            anchor.Timestamp.Format(time.RFC3339),
+			"anchor_source":     anchorSource,
 		})
 	}
 }

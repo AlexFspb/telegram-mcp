@@ -74,6 +74,9 @@ def list_messages(
 ) -> str:
     """Get WhatsApp messages matching specified criteria with optional context.
 
+    In the Windows app, the first search in an empty group can automatically
+    request past messages using a cursor from the local WhatsApp Desktop cache.
+
     Args:
         after: Optional ISO-8601 formatted string to only return messages after this date
         before: Optional ISO-8601 formatted string to only return messages before this date
@@ -115,8 +118,8 @@ def request_chat_history(
     oldest locally stored message. Specify a stored message ID to fill a gap.
     A request accepts 1–100 messages. The phone decides what to return and may
     respond asynchronously. Use get_chat_history_status and then list_messages.
-    If the result is anchor_required, wait for the bridge to receive a real
-    message from the chat before retrying. Do not send a message automatically.
+    In the Windows app, an empty group can use a cursor from the local WhatsApp
+    Desktop cache. The anchor_required result means no usable cursor was found.
     """
     return whatsapp_request_chat_history(chat_jid, count, before_message_id, account)
 
