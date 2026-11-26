@@ -1154,6 +1154,32 @@ def download_media(message_id: str, chat_jid: str, account: Optional[str] = None
         return None, f"Unexpected error: {str(e)}"
 
 
+def media_retry(
+    message_id: str, chat_jid: str, account: Optional[str] = None, *, request_retry: bool = False
+) -> Dict[str, Any]:
+    if request_retry:
+        _require_account(account)
+    base_url = accounts.resolve_account(account)
+    payload = {"message_id": message_id, "chat_jid": chat_jid}
+    try:
+        if request_retry:
+            response = _api_request("POST", "/mediaretry", base_url, json=payload)
+        else:
+            response = _api_request("GET", "/mediaretry", base_url, params=payload)
+    except requests.RequestException as error:
+        return {"success": False, "message": f"Could not contact the WhatsApp bridge: {error}"}
+    try:
+        result = response.json()
+    except ValueError:
+        result = None
+    if not isinstance(result, dict):
+        return {
+            "success": False,
+            "message": f"Unexpected media retry response (HTTP {response.status_code}). Check the bridge version.",
+        }
+    return result
+
+
 def create_group(
     name: str,
     participants: List[str],

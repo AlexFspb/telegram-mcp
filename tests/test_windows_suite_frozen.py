@@ -87,7 +87,10 @@ async def test_whatsapp_frozen_uses_authenticated_local_tls(tmp_path, monkeypatc
                 async with ClientSession(*streams) as session:
                     await session.initialize()
                     tools = {tool.name for tool in (await session.list_tools()).tools}
-                    assert {"request_chat_history", "get_chat_history_status"} <= tools
+                    assert {
+                        "request_chat_history", "get_chat_history_status",
+                        "request_media_retry", "get_media_retry_status",
+                    } <= tools
                     result = await session.call_tool("get_bridge_status")
                     assert not result.isError
                     assert "logged_in" in str(result.content)
@@ -113,6 +116,11 @@ async def test_whatsapp_frozen_uses_authenticated_local_tls(tmp_path, monkeypatc
                     missing = await session.call_tool("get_chat", {"chat_jid": "unknown@g.us"})
                     assert not missing.isError, missing.content
                     assert missing.structuredContent["result"] is None
+                    retry = await session.call_tool(
+                        "get_media_retry_status", {"chat_jid": chat_jid, "message_id": "fixture-message"}
+                    )
+                    assert not retry.isError, retry.content
+                    assert retry.structuredContent["result"]["state"] == "idle"
     finally:
         if bridge.poll() is None:
             bridge.terminate()

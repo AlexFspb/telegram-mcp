@@ -17,6 +17,7 @@ from whatsapp import (
     send_file as whatsapp_send_file,
     send_audio_message as whatsapp_audio_voice_message,
     download_media as whatsapp_download_media,
+    media_retry as whatsapp_media_retry,
     create_group as whatsapp_create_group,
     leave_group as whatsapp_leave_group,
     mark_chat_read as whatsapp_mark_chat_read,
@@ -374,9 +375,23 @@ def download_media(message_id: str, chat_jid: str, account: Optional[str] = None
         return {
             "success": False,
             "message": f"Failed to download media: {status_message}",
-            "hint": "The desktop client usually saves received media to the local "
-                    "downloads folder - look for the file there before retrying."
+            "hint": "For expired media, use request_media_retry and check get_media_retry_status. "
+                    "The phone needs a copy to recover the file."
         }
+
+@mcp.tool()
+def request_media_retry(message_id: str, chat_jid: str, account: Optional[str] = None) -> Dict[str, Any]:
+    """Ask the linked primary phone to re-upload an unavailable attachment.
+
+    Pass the attachment's message ID and chat JID. Check get_media_retry_status
+    for the phone's result and use download_media after recovery.
+    """
+    return whatsapp_media_retry(message_id, chat_jid, account, request_retry=True)
+
+@mcp.tool()
+def get_media_retry_status(message_id: str, chat_jid: str, account: Optional[str] = None) -> Dict[str, Any]:
+    """Check whether a media retry is pending, recovered, rejected, or timed out."""
+    return whatsapp_media_retry(message_id, chat_jid, account)
 
 @mcp.tool()
 def create_group(
