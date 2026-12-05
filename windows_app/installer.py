@@ -42,7 +42,7 @@ class Installer:
         bar.pack(fill="x", pady=(20, 0))
         return bar
 
-    def show_options(self):
+    def show_options(self, selected=None, autostart=None):
         self.clear()
         self.heading(f"Telegram WhatsApp MCP {VERSION}")
         self.label(f"Папка установки\n{settings.root()}")
@@ -52,8 +52,11 @@ class Installer:
             ttk.Button(self.buttons(), text="Закрыть", command=self.close).pack(side="right")
             return
         saved = settings.options()
-        self.autostart = tk.BooleanVar(value=saved.get("autostart", True))
-        selected = saved.get("clients", list(settings.client_paths()))
+        if autostart is None:
+            autostart = saved.get("autostart", True)
+        if selected is None:
+            selected = saved.get("clients", list(settings.client_paths()))
+        self.autostart = tk.BooleanVar(value=autostart)
         self.clients = {
             name: tk.BooleanVar(value=name in selected) for name in settings.client_paths()
         }
@@ -101,7 +104,7 @@ class Installer:
         self.busy = False
         if isinstance(result, Exception):
             messagebox.showerror("Установка не завершена", str(result), parent=self.window)
-            self.show_options()
+            self.show_options(selected, autostart)
             return
         self.clear()
         self.heading("Установка завершена")

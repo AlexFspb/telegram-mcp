@@ -56,7 +56,13 @@ def upgrade_current(selected=None, autostart=None):
             if registered:
                 settings.register_task(saved.get("autostart", True))
             elif (settings.state() / "task-registered").is_file():
-                settings.run_hidden(["schtasks", "/Delete", "/TN", settings.TASK_NAME, "/F"])
+                removed = settings.run_hidden(
+                    ["schtasks", "/Delete", "/TN", settings.TASK_NAME, "/F"]
+                )
+                if removed.returncode:
+                    raise RuntimeError(
+                        "Установка не завершена. Windows не удалила задачу автозапуска при откате."
+                    )
                 (settings.state() / "task-registered").unlink(missing_ok=True)
             if was_enabled:
                 (settings.state() / "stopped").unlink(missing_ok=True)
