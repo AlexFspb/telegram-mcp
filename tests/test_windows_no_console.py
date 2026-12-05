@@ -66,3 +66,6 @@ def test_frozen_executable_is_windows_gui_and_has_no_console():
     check = json.loads(result.stdout)
     assert check["console_attached"] is False
     assert check["pe_subsystem"] == 2
+    assert check["whatsapp_bridge_bundled"] is True
+    assert "Вход в Telegram" in check["help_sections"]
+    assert "Если что-то не работает" in check["help_sections"]

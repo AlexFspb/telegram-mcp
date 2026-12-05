@@ -13,6 +13,8 @@ from urllib.parse import urlsplit
 
 def _get_accounts_file() -> Optional[Path]:
     """Returns the accounts.json path if it exists and is readable, None otherwise."""
+    if os.environ.get("WHATSAPP_MANAGED") == "1":
+        return None
     # Try explicit env var first
     if env_path := os.environ.get("WHATSAPP_ACCOUNTS_FILE"):
         path = Path(env_path).expanduser()

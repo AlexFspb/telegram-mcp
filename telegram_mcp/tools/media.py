@@ -312,10 +312,12 @@ async def download_media(
                         "[ZoneTransfer]\nZoneId=3\nHostUrl=https://telegram.org/\n",
                         encoding="ascii",
                     )
-                except OSError:
-                    raise RuntimeError(
-                        "Cannot mark downloaded media as originating from the Internet."
-                    ) from None
+                except OSError as error:
+                    # FAT and exFAT volumes do not support alternate data streams.
+                    if getattr(error, "winerror", None) not in (1, 50, 123):
+                        raise RuntimeError(
+                            "Cannot mark downloaded media as originating from the Internet."
+                        ) from None
             os.replace(temp_final_path, final_path)
             return f"Media downloaded to {final_path}."
         finally:

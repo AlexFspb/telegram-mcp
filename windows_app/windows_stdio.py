@@ -48,12 +48,13 @@ def _inherited_stream(number: int, mode: str):
         kernel.CloseHandle(duplicate)
         raise
     binary = os.fdopen(descriptor, mode + "b", buffering=0)
+    buffered = io.BufferedReader(binary) if mode == "r" else io.BufferedWriter(binary)
     return io.TextIOWrapper(
-        binary,
+        buffered,
         encoding="utf-8",
         errors="replace",
         newline=None if mode == "r" else "\n",
-        write_through=True,
+        line_buffering=(mode != "r"),
     )
 
 

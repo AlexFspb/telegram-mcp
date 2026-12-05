@@ -9,93 +9,49 @@
 
 A Telegram integration for Claude, Cursor, and other MCP-compatible clients. It exposes Telegram account, chat, message, contact, media, folder, and admin operations through the [Model Context Protocol](https://modelcontextprotocol.io/) using [Telethon](https://docs.telethon.dev/).
 
-## Windows installer — AlexFspb fork
+## Telegram WhatsApp MCP for Windows
 
-This fork includes a standalone Windows x64 installer and manager. Python is bundled;
-the target computer does not need Python, Git, Node.js, or uv.
+Open `Telegram-WhatsApp-MCP-Setup.exe` to start setup. The installer locates the
+previous WhatsApp install in standard AppData or the Codex Store package. After
+setup, follow the prompts for accounts that need signing in and restart your clients.
+Telegram and WhatsApp appear as separate servers named `telegram` and `whatsapp`.
 
-1. Download `TelegramMCP-Setup.exe` from this fork's **Releases**.
-2. Open the installer and enter your own Application API ID and API hash from
-   <https://my.telegram.org/apps>.
-3. Select Codex, Claude Desktop, and/or Claude Code.
-4. Sign in by QR code or phone number. Enter any verification code and 2FA password
-   only in the local installer window.
-5. Restart the selected clients after installation.
+Use the Telegram sign-in tab to enter your Telegram API ID and hash. WhatsApp
+uses the QR code on its own tab. An update can copy the WhatsApp account and
+history from the previous local Windows installation. The original database
+files remain in that installation folder.
 
-The installer preserves unrelated settings and backs up each modified client
-configuration. It registers `telegram` in Codex's user `config.toml`, Claude
-Desktop's `claude_desktop_config.json`, and Claude Code's user `.claude.json`.
-Existing Codex tool restrictions and approval policy are preserved.
+One tray icon opens the settings and shows the state of both services. Its
+**Справка** menu opens the local sign-in and troubleshooting guide. Closing
+settings leaves the services running. Use the tray menu to exit. The program
+uses a GUI executable and starts the WhatsApp bridge without a console.
 
-All clients use stdio bridges to **one** authenticated, loopback-only HTTPS
-backend. The backend owns one Telegram connection; the original exclusive session
-lock remains enabled. A Windows task starts the common backend outside client
-process trees, so closing one client does not stop the others. Automatic start at
-Windows sign-in is optional in the installer.
+Both APIs listen on loopback and require tokens. MCP clients verify the
+installation certificate without changing the Windows certificate store.
+For WhatsApp file sends, place the file in **WhatsApp Outbox** using the
+folder link on the WhatsApp tab. Older history can be requested one chat at a
+time once the bridge has stored a real message in that chat. An
+empty group can also use the read-only message cursor in the installed
+WhatsApp Desktop cache. The first search in that group tries this automatically.
+An `anchor_required` result means neither source supplied a cursor. The phone
+decides how much history it returns.
 
-The tray icon opens settings/status or stops the server. Closing the settings
-window leaves the backend running. Credentials and the SQLite Telegram session
-are kept under `%LOCALAPPDATA%\AlexTelegramMCP\state`, with Windows permissions
-restricted to the installing user and SYSTEM. They are not embedded in this EXE,
-stored in client configurations, or included in the repository. Attachments use
-the separate `%LOCALAPPDATA%\AlexTelegramMCP\files` folder.
-
-Windows 1.0.4 uses a true GUI-subsystem executable (`console=False`), so Windows
-does not create a terminal for the installer, settings, backend, or MCP bridge.
-Inherited MCP input/output pipes are restored with duplicated native handles;
-the app never allocates or attaches to a console. Keep this setting when rebuilding.
-Closing settings with the cross leaves the shared server and its tray icon running.
-An in-progress login must finish before the settings window can close.
-
-Windows 1.0.1 also detects Claude Desktop MSIX configuration folders. It updates
-both the classic and discovered package configurations, preserving other servers.
-Local connections verify a private installation certificate before sending the
-Bearer token. New installations select a free local port. No certificate is added
-to the Windows trust store.
-
-The bridge stays connected to its client when the backend restarts. A failed
-request is **never automatically replayed**: an operation such as sending a
-message may already have completed. Check its result before repeating it.
-Stopping the server from the tray prevents client requests from restarting it;
-start it explicitly from settings. Windows sign-in autostart remains optional.
-
-For updates, run the new EXE and select installation with your existing account.
-The updater can rename an executable still used by existing clients and restore
-it if replacement fails. Old 1.0.0 client bridges need one client restart to adopt
-the new HTTPS transport. Later backend restarts do not require restarting clients.
-
-Proxy settings (SOCKS5/SOCKS4/HTTP) are available in the **Прокси** tab; proxy support
-is included in the EXE. Invalid login codes and 2FA passwords can be corrected in
-the same bounded login flow, without requesting a new code each time.
-
-Use **Сервер и файлы → Выйти из аккаунта Telegram** to revoke this session, or
-**Удалить Telegram MCP** to revoke it and remove client registrations, the startup
-task, shortcut, and executable. Downloaded files are retained. If Telegram cannot
-confirm logout, the operation stops and retains the credentials for another attempt.
-You can also revoke the **Alex Telegram MCP** session in Telegram under
-**Settings → Devices**. Existing legacy-session backups are not automatically
-deleted: revoke any unused sessions and remove those backups yourself.
-
-Windows file tools reject UNC/device paths and reparse points before resolution,
-and verify lexical containment before accessing the filesystem. Internet downloads
-receive Windows Mark-of-the-Web. Extracted document text is explicitly marked as
-untrusted data; the label does not replace the client's instruction protections.
-Configuration backups and the backend log have retention limits.
-
-Build from this fork on Windows:
+To build the local x64 test installer, use PowerShell from the project folder.
 
 ```powershell
 uv sync --frozen --extra windows --group windows-build
-uv run pytest tests/test_windows_installer.py tests/test_windows_review.py tests/test_windows_bridge.py -q
-uv run pyinstaller --noconfirm --clean TelegramMCP.spec
+uv pip install --python .venv/Scripts/python.exe "requests>=2.32.5,<3"
+uv pip install --python .venv/Scripts/python.exe "git+https://github.com/cclgroupltd/ccl_chromium_reader.git@7a01b07dc5205a9c12004f2c9eabce0bb4697860"
+New-Item -ItemType Directory -Force build | Out-Null
+Push-Location extensions/whatsapp/whatsapp-bridge
+$env:CGO_ENABLED = '0'
+go build -trimpath -o ../../../build/whatsapp-bridge.exe .
+Pop-Location
+.venv/Scripts/python.exe -m PyInstaller --noconfirm --clean TelegramMCP.spec
 ```
 
-The output is `dist/TelegramMCP-Setup.exe`. The EXE is not digitally signed.
-It uses PyInstaller onefile packaging, so each bridge extracts bundled libraries
-into a temporary folder. Hard termination may leave a temporary extraction folder.
-Release SHA-256 checksums verify file integrity; they are not a code signature or
-an independent provenance attestation. GitHub Actions provenance requires a release
-workflow and repository authorization; local builds do not claim that attestation.
+The build produces `dist/Telegram-WhatsApp-MCP-Setup.exe`. The local test
+artifact has no digital signature.
 
 ## 🤖 MCP in Action
 

@@ -266,14 +266,15 @@ def replace_binary(temporary: Path, target: Path) -> None:
 
 
 def desktop_paths(appdata: Path) -> list[Path]:
-    paths = [appdata / "Claude" / "claude_desktop_config.json"]
+    classic = appdata / "Claude" / "claude_desktop_config.json"
+    paths = [classic]
     packages = Path(os.environ.get("LOCALAPPDATA", str(appdata.parent))) / "Packages"
     if packages.is_dir():
         for package in packages.glob("Claude_*"):
             roaming = package / "LocalCache" / "Roaming" / "Claude"
             if roaming.is_dir():
                 paths.append(roaming / "claude_desktop_config.json")
-    return paths
+    return paths[1:] if len(paths) > 1 and not classic.exists() else paths
 
 
 def client_paths(home: Path | None = None, appdata: Path | None = None) -> dict[str, Path]:
@@ -286,7 +287,7 @@ def client_paths(home: Path | None = None, appdata: Path | None = None) -> dict[
     }
 
 
-def merge_codex(text: str, invocation: list[str]) -> str:
+def merge_codex(text: str, invocation: list[str], server_name: str = "telegram") -> str:
     import tomlkit
 
     before = tomllib.loads(text)
@@ -300,7 +301,7 @@ def merge_codex(text: str, invocation: list[str]) -> str:
         "startup_timeout_sec": 60,
         "tool_timeout_sec": 90,
     }
-    old = before.get("mcp_servers", {}).get("telegram", {})
+    old = before.get("mcp_servers", {}).get(server_name, {})
     # Preserve existing tool restrictions and approval behavior.
     for key in (
         "enabled_tools",
@@ -313,13 +314,15 @@ def merge_codex(text: str, invocation: list[str]) -> str:
             entry[key] = old[key]
     if "default_tools_approval_mode" not in old:
         entry["default_tools_approval_mode"] = "writes"
-    document["mcp_servers"]["telegram"] = entry
+    if server_name == "whatsapp" and "enabled" in old:
+        entry["enabled"] = old["enabled"]
+    document["mcp_servers"][server_name] = entry
     after_text = tomlkit.dumps(document)
     after = tomllib.loads(after_text)
     old_other = json.loads(json.dumps(before))
     new_other = json.loads(json.dumps(after))
-    old_other.get("mcp_servers", {}).pop("telegram", None)
-    new_other.get("mcp_servers", {}).pop("telegram", None)
+    old_other.get("mcp_servers", {}).pop(server_name, None)
+    new_other.get("mcp_servers", {}).pop(server_name, None)
     if not old_other.get("mcp_servers"):
         old_other.pop("mcp_servers", None)
     if not new_other.get("mcp_servers"):
@@ -329,23 +332,27 @@ def merge_codex(text: str, invocation: list[str]) -> str:
     return after_text
 
 
-def merge_claude(text: str, invocation: list[str]) -> str:
+def merge_claude(text: str, invocation: list[str], server_name: str = "telegram") -> str:
     data = json.loads(text) if text.strip() else {}
     servers = data.setdefault("mcpServers", {})
     if not isinstance(servers, dict):
         raise ValueError("Поле mcpServers должно содержать объект JSON.")
-    old = servers.get("telegram", {})
+    old = servers.get(server_name, {})
     entry = {
         key: value
         for key, value in old.items()
         if key not in {"command", "args", "env", "type", "url", "headers"}
     }
     entry.update({"command": invocation[0], "args": invocation[1:]})
-    servers["telegram"] = entry
+    servers[server_name] = entry
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
 
-def configure_clients(selected: list[str], paths: dict | None = None) -> list[str]:  # noqa: C901
+def configure_clients(
+    selected: list[str], paths: dict | None = None, *, legacy: Path | None = None
+) -> list[str]:  # noqa: C901
+    from windows_app import suite
+
     supplied = paths is not None
     paths = paths if supplied else client_paths()
     invocation = command("--stdio")
@@ -361,13 +368,16 @@ def configure_clients(selected: list[str], paths: dict | None = None) -> list[st
             original = path.read_bytes() if path.exists() else None
             text = original.decode("utf-8-sig") if original is not None else ""
             if name in selected:
+                merge = merge_codex if name == "codex" else merge_claude
                 updated = (
-                    merge_codex(text, invocation)
-                    if name == "codex"
-                    else merge_claude(text, invocation)
+                    text
+                    if suite.enabled() and not env_path().is_file()
+                    else merge(text, invocation)
                 )
+                if suite.enabled():
+                    updated = configure_whatsapp(updated, name, merge, legacy)
             else:
-                updated = remove_registration(text, name)
+                updated = remove_registration(remove_registration(text, name), name, "whatsapp")
             if updated.encode("utf-8") != original and (original is not None or name in selected):
                 planned.append((path, original, updated))
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
@@ -401,22 +411,56 @@ def configure_clients(selected: list[str], paths: dict | None = None) -> list[st
     return [str(item[0]) for item in planned]
 
 
-def remove_registration(text: str, name: str) -> str:
+def configure_whatsapp(text, client, merge, legacy=None):
+    from windows_app import suite
+
+    parsed = tomllib.loads(text) if client == "codex" else json.loads(text or "{}")
+    server_map = parsed.get("mcp_servers" if client == "codex" else "mcpServers", {})
+    old = server_map.get("whatsapp", {})
+    invocation = command("--whatsapp-stdio")
+    if old:
+        ours = (
+            isinstance(old, dict)
+            and old.get("command") == invocation[0]
+            and old.get("args") == invocation[1:]
+        )
+        if not ours and (
+            not isinstance(old, dict) or not suite.owns_legacy_registration(old, legacy)
+        ):
+            raise ValueError(f"Запись WhatsApp MCP в {client} относится к другой установке.")
+    return merge(text, invocation, "whatsapp")
+
+
+def preflight_whatsapp_clients(selected, legacy):
+    paths = client_paths()
+    for name in selected:
+        if name not in paths:
+            continue
+        targets = (
+            desktop_paths(Path(os.environ["APPDATA"]))
+            if name == "claude-desktop"
+            else [paths[name]]
+        )
+        merge = merge_codex if name == "codex" else merge_claude
+        for path in targets:
+            if path.exists():
+                configure_whatsapp(path.read_text(encoding="utf-8-sig"), name, merge, legacy)
+
+
+def remove_registration(text: str, name: str, server_name: str = "telegram") -> str:
     import tomlkit
 
     if not text.strip():
         return text
     data = tomlkit.parse(text) if name == "codex" else json.loads(text)
     servers = data.get("mcp_servers" if name == "codex" else "mcpServers", {})
-    entry = servers.get("telegram", {})
-    ours = (
-        entry.get("command") == command("--stdio")[0]
-        and entry.get("args") == command("--stdio")[1:]
-    )
+    entry = servers.get(server_name, {})
+    invocation = command("--stdio" if server_name == "telegram" else "--whatsapp-stdio")
+    ours = entry.get("command") == invocation[0] and entry.get("args") == invocation[1:]
     # Never remove another server just because it uses the same display name.
     if not ours:
         return text
-    servers.pop("telegram")
+    servers.pop(server_name)
     return (
         tomlkit.dumps(data)
         if name == "codex"
@@ -456,10 +500,12 @@ def schedule_binary_removal(gui_pid):
 
 def register_task(autostart: bool = True) -> None:
     from xml.sax.saxutils import escape
+    from windows_app import suite
 
     if os.name != "nt" or not getattr(sys, "frozen", False):
         return
     sid = user_sid()
+    arguments = "--suite-tray" if suite.enabled() else "--serve"
     trigger = (
         f"<LogonTrigger><Enabled>true</Enabled><UserId>{sid}</UserId></LogonTrigger>"
         if autostart
@@ -471,7 +517,7 @@ def register_task(autostart: bool = True) -> None:
 <Triggers>{trigger}</Triggers>
 <Principals><Principal id="Author"><UserId>{sid}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
 <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Enabled>true</Enabled><AllowStartOnDemand>true</AllowStartOnDemand></Settings>
-<Actions Context="Author"><Exec><Command>{escape(str(executable()))}</Command><Arguments>--serve</Arguments><WorkingDirectory>{escape(str(root()))}</WorkingDirectory></Exec></Actions>
+<Actions Context="Author"><Exec><Command>{escape(str(executable()))}</Command><Arguments>{arguments}</Arguments><WorkingDirectory>{escape(str(root()))}</WorkingDirectory></Exec></Actions>
 </Task>"""
     path = state() / "server-task.xml"
     path.write_text(xml, encoding="utf-16")

@@ -7,13 +7,13 @@ import io
 import queue
 import threading
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import messagebox, scrolledtext, simpledialog, ttk
 
-from windows_app import VERSION, auth, security, service, settings, whatsapp_status
+from windows_app import VERSION, auth, help_text, security, service, settings, suite
 
 
 class Manager:
-    def __init__(self):
+    def __init__(self, section="settings"):
         self.window = tk.Tk()
         self.window.title("Telegram WhatsApp MCP")
         self.window.geometry("680x730")
@@ -70,6 +70,7 @@ class Manager:
 
         tabs = ttk.Notebook(outer)
         tabs.pack(fill="both", expand=True, pady=14)
+        self.tabs = tabs
         connect = ttk.Frame(tabs, padding=16)
         manage = ttk.Frame(tabs, padding=16)
         whatsapp = ttk.Frame(tabs, padding=16)
@@ -78,6 +79,15 @@ class Manager:
         tabs.add(whatsapp, text="WhatsApp")
         self.whatsapp_state_text = tk.StringVar(value="Проверяю состояние WhatsApp…")
         ttk.Label(whatsapp, textvariable=self.whatsapp_state_text, wraplength=540).pack(anchor="w")
+        self.whatsapp_qr_label = ttk.Label(whatsapp)
+        self.whatsapp_qr_label.pack(pady=12)
+        self.whatsapp_qr_image = None
+        self.button(whatsapp, "Запустить WhatsApp MCP", suite.start_tray).pack(fill="x", pady=5)
+        self.button(
+            whatsapp,
+            "Открыть папку для отправки файлов",
+            lambda: self.open_path(settings.root() / "files" / "WhatsApp Outbox"),
+        ).pack(fill="x", pady=5)
         if self.installed:
             tabs.select(manage)
 
@@ -144,7 +154,7 @@ class Manager:
             manage, "Открыть папку журналов", lambda: self.open_path(settings.root() / "logs")
         ).pack(fill="x", pady=5)
         self.button(manage, "Выйти из аккаунта Telegram", self.logout).pack(fill="x", pady=5)
-        self.button(manage, "Удалить Telegram MCP", self.uninstall).pack(fill="x", pady=5)
+        self.button(manage, "Удалить Telegram WhatsApp MCP", self.uninstall).pack(fill="x", pady=5)
         proxy_tab = ttk.Frame(tabs, padding=16)
         tabs.add(proxy_tab, text="Прокси")
         self.proxy_fields = {}
@@ -163,6 +173,9 @@ class Manager:
                 show="●" if key.endswith("PASSWORD") else "",
             ).pack(fill="x", pady=(4, 10))
         self.button(proxy_tab, "Сохранить прокси", self.save_proxy).pack(fill="x", pady=10)
+        self.help_tab = self.build_help(tabs)
+        if section == "help":
+            tabs.select(self.help_tab)
         ttk.Label(
             manage, text="API-данные и сеанс Telegram хранятся локально:", wraplength=530
         ).pack(anchor="w", pady=(22, 5))
@@ -178,6 +191,32 @@ class Manager:
         self.window.after(100, self.poll)
         self.window.after(150, self.refresh_status)
         self.window.after(150, self.refresh_whatsapp_status)
+
+    def build_help(self, tabs):
+        import webbrowser
+
+        tab = ttk.Frame(tabs, padding=12)
+        tabs.add(tab, text="Справка")
+        links = ttk.Frame(tab)
+        links.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(
+            links,
+            text="Открыть my.telegram.org",
+            command=lambda: webbrowser.open("https://my.telegram.org/apps"),
+        ).pack(side="left")
+        ttk.Button(
+            links,
+            text="Открыть журналы",
+            command=lambda: self.open_path(settings.root() / "logs"),
+        ).pack(side="right")
+        text = scrolledtext.ScrolledText(tab, wrap="word", font=("Segoe UI", 11), padx=8, pady=8)
+        text.pack(fill="both", expand=True)
+        text.tag_configure("heading", font=("Segoe UI", 11, "bold"))
+        for heading, instructions in help_text.SECTIONS:
+            text.insert("end", heading + "\n", "heading")
+            text.insert("end", instructions + "\n\n")
+        text.configure(state="disabled")
+        return tab
         self.update_buttons()
 
     def button(self, parent, text, action):
@@ -281,8 +320,13 @@ class Manager:
     def start_server(self):
         if not self.status_known or self.backend_active:
             return
+
+        def start():
+            service.ensure_service(explicit=True)
+            suite.start_tray()
+
         self.work(
-            lambda: service.ensure_service(explicit=True),
+            start,
             "Сервер запущен. Telegram готов к работе.",
             service_action="start",
         )
@@ -309,8 +353,9 @@ class Manager:
 
         def worker():
             try:
-                action()
-                self.events.put(("done", success, *self.read_status()))
+                result = action()
+                detail = success(result) if callable(success) else success
+                self.events.put(("done", detail, *self.read_status()))
             except Exception as error:
                 if isinstance(error, (ValueError, RuntimeError)):
                     detail = str(error)
@@ -338,12 +383,14 @@ class Manager:
                 try:
                     with service.local_lock("backend.lock", timeout=2):
                         asyncio.run(self.authorize(method, phone))
-                    settings.register_task(autostart)
-                    settings.configure_clients(selected)
+                    with suite.prepare_install() as legacy:
+                        settings.register_task(autostart)
+                        settings.configure_clients(selected, legacy=legacy)
                 except Exception:
                     # Leave stopped on failed auth, rather than opening the session twice.
                     raise
             service.ensure_service(explicit=True)
+            suite.start_tray()
 
         self.work(
             action,
@@ -382,8 +429,8 @@ class Manager:
 
     def uninstall(self):
         if not messagebox.askyesno(
-            "Telegram MCP",
-            "Удалить программу, настройки MCP и завершить сеанс? Скачанные файлы сохранятся.",
+            "Telegram WhatsApp MCP",
+            "Удалить приложение и настройки MCP? История и привязка WhatsApp сохранятся.",
             parent=self.window,
         ):
             return
@@ -392,11 +439,10 @@ class Manager:
             import os
 
             with service.local_lock("bootstrap.lock", timeout=180):
+                suite.stop_tray()
                 service.stop_service()
-                with service.local_lock("backend.lock", timeout=2):
-                    if settings.env_path().exists():
-                        asyncio.run(auth.logout())
                 settings.unregister()
+                suite.marker().unlink(missing_ok=True)
                 security.stop_bridges()
                 settings.schedule_binary_removal(os.getpid())
             self.events.put(("exit",))
@@ -472,11 +518,12 @@ class Manager:
                     self.whatsapp_state_text.set(
                         {
                             "unavailable": "Мост WhatsApp недоступен.",
-                            "pairing_required": "WhatsApp ожидает привязки устройства.",
+                            "pairing_required": "Отсканируйте QR-код в WhatsApp на телефоне. Откройте «Связанные устройства» → «Привязать устройство».",
                             "reconnecting": "Мост WhatsApp восстанавливает соединение.",
                             "connected": "WhatsApp подключён.",
                         }[event[1]]
                     )
+                    self.display_whatsapp_qr(event[2])
         except queue.Empty:
             pass
         self.window.after(100, self.poll)
@@ -492,13 +539,36 @@ class Manager:
         self.window.after(2500, self.refresh_status)
 
     def refresh_whatsapp_status(self):
+        raise_window = settings.state() / "show-settings"
+        if raise_window.exists():
+            section = raise_window.read_text(encoding="utf-8").strip()
+            raise_window.unlink(missing_ok=True)
+            if section == "help":
+                self.tabs.select(self.help_tab)
+            self.window.deiconify()
+            self.window.lift()
         if not self.whatsapp_status_pending:
             self.whatsapp_status_pending = True
-            threading.Thread(
-                target=lambda: self.events.put(("whatsapp", whatsapp_status.status())),
-                daemon=True,
-            ).start()
+
+            def read():
+                state = suite.status()
+                self.events.put(
+                    ("whatsapp", state, suite.qr() if state == "pairing_required" else None)
+                )
+
+            threading.Thread(target=read, daemon=True).start()
         self.window.after(2500, self.refresh_whatsapp_status)
+
+    def display_whatsapp_qr(self, image):
+        if image:
+            from PIL import Image, ImageTk
+
+            qr = Image.open(io.BytesIO(image)).resize((245, 245), Image.Resampling.NEAREST)
+            self.whatsapp_qr_image = ImageTk.PhotoImage(qr)
+            self.whatsapp_qr_label.configure(image=self.whatsapp_qr_image)
+        elif self.whatsapp_qr_image is not None:
+            self.whatsapp_qr_label.configure(image="")
+            self.whatsapp_qr_image = None
 
     def run(self):
         self.window.mainloop()
@@ -511,5 +581,11 @@ class Manager:
         self.window.destroy()
 
 
-def main():
-    Manager().run()
+def main(section="settings"):
+    try:
+        with service.local_lock("settings-window.lock", timeout=0):
+            Manager(section).run()
+    except RuntimeError as error:
+        if str(error) != "Другой процесс выполняет запуск сервера.":
+            raise
+        settings.atomic_write(settings.state() / "show-settings", section + "\n")

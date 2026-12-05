@@ -7,9 +7,10 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 import hmac
 import json
+import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
-import socket
 import subprocess
 import sys
 import threading
@@ -20,6 +21,17 @@ import urllib.request
 from windows_app import VERSION, security, settings, windows_stdio
 
 SERVICE_NAME = "alex-telegram-mcp"
+
+
+class BackendLogHandler(RotatingFileHandler):
+    def handleError(self, record):
+        # stderr is routed through this handler after startup.
+        original_stderr = sys.__stderr__
+        if original_stderr is not None:
+            try:
+                original_stderr.write("Telegram MCP: could not write backend.log\n")
+            except OSError:
+                pass
 
 
 class BackendLogStream:
@@ -99,6 +111,8 @@ def local_lock(name: str, timeout: float = 45):
 
 
 def ensure_service(explicit=False):  # noqa: C901
+    from windows_app import suite
+
     if explicit:
         (settings.state() / "stopped").unlink(missing_ok=True)
     elif (settings.state() / "stopped").exists():
@@ -114,23 +128,28 @@ def ensure_service(explicit=False):  # noqa: C901
         current = status()
         if current:
             return current
-        with socket.socket() as probe:
-            if probe.connect_ex(("127.0.0.1", settings.port())) == 0:
-                raise RuntimeError("Локальный порт сервера занят другим приложением.")
-        if (settings.state() / "task-registered").exists():
+        if not suite.port_available(settings.port()):
+            if security.recorded_processes():
+                raise RuntimeError("Сервер Telegram ещё запускается.")
+            settings.atomic_write(
+                settings.state() / "service-settings.json",
+                json.dumps({"port": suite.allocate_port()}),
+            )
+        if (settings.state() / "task-registered").exists() and not suite.enabled():
             result = settings.run_hidden(["schtasks", "/Run", "/TN", settings.TASK_NAME])
             if result.returncode:
                 raise RuntimeError("Windows не смогла запустить задачу Telegram MCP.")
         else:
             # Source/development use. Installed copies use Task Scheduler so a
             # client's process-tree cleanup cannot kill the shared backend.
-            with open(settings.root() / "logs" / "backend.log", "ab", buffering=0) as log:
+            with open(settings.root() / "logs" / "backend-startup.log", "ab", buffering=0) as log:
                 subprocess.Popen(
                     settings.command("--serve"),
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=log,
                     cwd=settings.root(),
+                    env={**os.environ, "PYINSTALLER_RESET_ENVIRONMENT": "1"},
                     creationflags=settings.CREATE_HIDDEN
                     | getattr(subprocess, "DETACHED_PROCESS", 0),
                     close_fds=True,
@@ -155,7 +174,7 @@ def stop_service():  # noqa: C901 - graceful shutdown and verified-process fallb
         except OSError:
             pass
     processes = security.recorded_processes()
-    deadline = time.monotonic() + (25 if current else 2)
+    deadline = time.monotonic() + (25 if current else 10)
     while time.monotonic() < deadline:
         if not any(process.is_running() for process in processes):
             return
@@ -404,18 +423,22 @@ def configure_environment():
 
 
 def serve():
-    import logging
-    from logging.handlers import RotatingFileHandler
+    with local_lock("backend.lock", timeout=0.5):
+        return _serve_locked()
+
+
+def _serve_locked():
+    from windows_app import suite
 
     log_path = settings.root() / "logs" / "backend.log"
     log_path.parent.mkdir(exist_ok=True)
-    handler = RotatingFileHandler(log_path, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
-    logging.basicConfig(level=logging.WARNING, handlers=[handler], force=True)
-
-    sys.stdout = sys.stderr = BackendLogStream(handler)
-    (settings.state() / "stopped").unlink(missing_ok=True)
-    configure_environment()
-    with local_lock("backend.lock", timeout=0.5):
+    handler = BackendLogHandler(log_path, maxBytes=2_000_000, backupCount=3, encoding="utf-8")
+    previous_stdout, previous_stderr = sys.stdout, sys.stderr
+    try:
+        logging.basicConfig(level=logging.WARNING, handlers=[handler], force=True)
+        sys.stdout = sys.stderr = BackendLogStream(handler)
+        (settings.state() / "stopped").unlink(missing_ok=True)
+        configure_environment()
         security.record_process()
         security.prepare_endpoint()
         from telegram_mcp import runner
@@ -467,9 +490,10 @@ def serve():
                     timeout_graceful_shutdown=5,
                 )
             )
-            threading.Thread(
-                target=_tray, args=(shutdown, tray_ready, tray_stopped), daemon=True
-            ).start()
+            if not suite.enabled():
+                threading.Thread(
+                    target=_tray, args=(shutdown, tray_ready, tray_stopped), daemon=True
+                ).start()
             try:
                 await server.serve()
             finally:
@@ -478,3 +502,7 @@ def serve():
         runner._serve = serve_authenticated
         sys.argv = ["TelegramMCP", "--transport", "http", str(settings.root() / "files")]
         runner.main()
+    finally:
+        sys.stdout, sys.stderr = previous_stdout, previous_stderr
+        logging.getLogger().removeHandler(handler)
+        handler.close()

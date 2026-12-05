@@ -4,17 +4,20 @@ from whatsapp import (
     search_contacts as whatsapp_search_contacts,
     list_messages as whatsapp_list_messages,
     request_chat_history as whatsapp_request_chat_history,
+    get_chat_history_status as whatsapp_get_chat_history_status,
     list_chats as whatsapp_list_chats,
     get_chat as whatsapp_get_chat,
     get_direct_chat_by_contact as whatsapp_get_direct_chat_by_contact,
     get_contact_chats as whatsapp_get_contact_chats,
     get_last_interaction as whatsapp_get_last_interaction,
     get_message_context as whatsapp_get_message_context,
+    chat_to_public_dict as whatsapp_chat_to_public_dict,
     message_to_public_dict as whatsapp_message_to_public_dict,
     send_message as whatsapp_send_message,
     send_file as whatsapp_send_file,
     send_audio_message as whatsapp_audio_voice_message,
     download_media as whatsapp_download_media,
+    media_retry as whatsapp_media_retry,
     create_group as whatsapp_create_group,
     leave_group as whatsapp_leave_group,
     mark_chat_read as whatsapp_mark_chat_read,
@@ -72,6 +75,9 @@ def list_messages(
 ) -> str:
     """Get WhatsApp messages matching specified criteria with optional context.
 
+    In the Windows app, the first search in an empty group can automatically
+    request past messages using a cursor from the local WhatsApp Desktop cache.
+
     Args:
         after: Optional ISO-8601 formatted string to only return messages after this date
         before: Optional ISO-8601 formatted string to only return messages before this date
@@ -112,9 +118,20 @@ def request_chat_history(
     Use a chat JID from list_chats. By default the request starts before the
     oldest locally stored message. Specify a stored message ID to fill a gap.
     A request accepts 1–100 messages. The phone decides what to return and may
-    respond asynchronously. Use list_messages again after the request.
+    respond asynchronously. Use get_chat_history_status and then list_messages.
+    In the Windows app, an empty group can use a cursor from the local WhatsApp
+    Desktop cache. The anchor_required result means no usable cursor was found.
     """
     return whatsapp_request_chat_history(chat_jid, count, before_message_id, account)
+
+@mcp.tool()
+def get_chat_history_status(chat_jid: str, account: Optional[str] = None) -> Dict[str, Any]:
+    """Check the last history request or whether the bridge still needs a first message.
+
+    An anchor_required result means the bridge must receive a real message from
+    this chat first. A no_response result does not establish that history is complete.
+    """
+    return whatsapp_get_chat_history_status(chat_jid, account)
 
 @mcp.tool()
 def list_chats(
@@ -143,10 +160,10 @@ def list_chats(
         sort_by=sort_by,
         account=account
     )
-    return chats
+    return [whatsapp_chat_to_public_dict(chat) for chat in chats]
 
 @mcp.tool()
-def get_chat(chat_jid: str, include_last_message: bool = True, account: Optional[str] = None) -> Dict[str, Any]:
+def get_chat(chat_jid: str, include_last_message: bool = True, account: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Get WhatsApp chat metadata by JID.
 
     Args:
@@ -155,10 +172,10 @@ def get_chat(chat_jid: str, include_last_message: bool = True, account: Optional
         account: Optional account alias to use (defaults to primary account)
     """
     chat = whatsapp_get_chat(chat_jid, include_last_message, account=account)
-    return chat
+    return whatsapp_chat_to_public_dict(chat) if chat is not None else None
 
 @mcp.tool()
-def get_direct_chat_by_contact(sender_phone_number: str, account: Optional[str] = None) -> Dict[str, Any]:
+def get_direct_chat_by_contact(sender_phone_number: str, account: Optional[str] = None) -> Optional[Dict[str, Any]]:
     """Get WhatsApp chat metadata by sender phone number.
 
     Args:
@@ -166,7 +183,7 @@ def get_direct_chat_by_contact(sender_phone_number: str, account: Optional[str] 
         account: Optional account alias to use (defaults to primary account)
     """
     chat = whatsapp_get_direct_chat_by_contact(sender_phone_number, account=account)
-    return chat
+    return whatsapp_chat_to_public_dict(chat) if chat is not None else None
 
 @mcp.tool()
 def get_contact_chats(jid: str, limit: int = 20, page: int = 0, account: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -179,7 +196,7 @@ def get_contact_chats(jid: str, limit: int = 20, page: int = 0, account: Optiona
         account: Optional account alias to use (defaults to primary account)
     """
     chats = whatsapp_get_contact_chats(jid, limit, page, account=account)
-    return chats
+    return [whatsapp_chat_to_public_dict(chat) for chat in chats]
 
 @mcp.tool()
 def get_last_interaction(jid: str, account: Optional[str] = None) -> str:
@@ -358,9 +375,23 @@ def download_media(message_id: str, chat_jid: str, account: Optional[str] = None
         return {
             "success": False,
             "message": f"Failed to download media: {status_message}",
-            "hint": "The desktop client usually saves received media to the local "
-                    "downloads folder - look for the file there before retrying."
+            "hint": "For expired media, use request_media_retry and check get_media_retry_status. "
+                    "The phone needs a copy to recover the file."
         }
+
+@mcp.tool()
+def request_media_retry(message_id: str, chat_jid: str, account: Optional[str] = None) -> Dict[str, Any]:
+    """Ask the linked primary phone to re-upload an unavailable attachment.
+
+    Pass the attachment's message ID and chat JID. Check get_media_retry_status
+    for the phone's result and use download_media after recovery.
+    """
+    return whatsapp_media_retry(message_id, chat_jid, account, request_retry=True)
+
+@mcp.tool()
+def get_media_retry_status(message_id: str, chat_jid: str, account: Optional[str] = None) -> Dict[str, Any]:
+    """Check whether a media retry is pending, recovered, rejected, or timed out."""
+    return whatsapp_media_retry(message_id, chat_jid, account)
 
 @mcp.tool()
 def create_group(

@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 import unicodedata
 from datetime import datetime
 from dataclasses import dataclass, field
@@ -223,6 +224,18 @@ class Chat:
     def is_group(self) -> bool:
         """Determine if chat is a group based on JID pattern."""
         return self.jid.endswith("@g.us")
+
+def chat_to_public_dict(chat: Chat) -> Dict[str, Any]:
+    """Expose the sanitized chat fields as JSON-compatible values."""
+    return {
+        "jid": chat.jid,
+        "name": chat.name,
+        "last_message_time": chat.last_message_time.isoformat() if chat.last_message_time else None,
+        "last_message": chat.last_message,
+        "last_sender_name": chat.last_sender_name,
+        "last_is_from_me": chat.last_is_from_me,
+    }
+
 
 @dataclass
 class Contact:
@@ -610,11 +623,40 @@ def request_chat_history(
     before_message_id: Optional[str] = None,
     account: Optional[str] = None,
 ) -> Dict[str, Any]:
+    if not 1 <= count <= 100:
+        raise ValueError("Count must be between 1 and 100.")
+    payload = {"chat_jid": chat_jid, "count": count, "before_message_id": before_message_id}
+    result = _history_api("POST", account, json=payload)
+    if (
+        result.get("status") == "anchor_required"
+        and not before_message_id
+        and _can_bootstrap_group(chat_jid, account)
+    ):
+        from desktop_history import find_group_history_anchor
+
+        anchor = find_group_history_anchor(chat_jid)
+        if anchor:
+            result = _history_api("POST", account, json={**payload, "desktop_anchor": anchor})
+    return result
+
+
+def _can_bootstrap_group(chat_jid, account):
+    return (
+        account is None
+        and os.environ.get("WHATSAPP_MANAGED") == "1"
+        and bool(chat_jid and chat_jid.endswith("@g.us"))
+    )
+
+
+def get_chat_history_status(chat_jid: str, account: Optional[str] = None) -> Dict[str, Any]:
+    return _history_api("GET", account, params={"chat_jid": chat_jid})
+
+
+def _history_api(method: str, account: Optional[str], **kwargs) -> Dict[str, Any]:
     base_url = accounts.resolve_account(account)
     try:
         response = _api_request(
-            "POST", "/history", base_url, timeout=30,
-            json={"chat_jid": chat_jid, "count": count, "before_message_id": before_message_id},
+            method, "/history", base_url, timeout=25, **kwargs,
         )
     except requests.RequestException as error:
         raise ValueError(f"Could not contact the WhatsApp bridge: {error}") from error
@@ -673,6 +715,24 @@ def list_messages(
     result = _api_post("/messages", payload, base_url)
     if result is None:
         return ""
+
+    if not result.get("messages") and page == 0 and _can_bootstrap_group(chat_jid, account):
+        try:
+            progress = get_chat_history_status(chat_jid, account)
+            if progress.get("status") == "anchor_required":
+                progress = request_chat_history(chat_jid, count=100, account=account)
+            if progress.get("status") == "requested":
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    time.sleep(0.5)
+                    updated = _api_post("/messages", payload, base_url, timeout=3)
+                    if updated and updated.get("messages"):
+                        result = updated
+                        break
+                else:
+                    return "WhatsApp is synchronizing this group. Check get_chat_history_status and try again."
+        except ValueError as error:
+            logger.warning("Automatic group history request was not completed: %s", error)
 
     messages = [_message_from_dict(m) for m in result.get("messages", [])]
 
@@ -1092,6 +1152,32 @@ def download_media(message_id: str, chat_jid: str, account: Optional[str] = None
     except Exception as e:
         logger.warning("Unexpected download error: %s", e)
         return None, f"Unexpected error: {str(e)}"
+
+
+def media_retry(
+    message_id: str, chat_jid: str, account: Optional[str] = None, *, request_retry: bool = False
+) -> Dict[str, Any]:
+    if request_retry:
+        _require_account(account)
+    base_url = accounts.resolve_account(account)
+    payload = {"message_id": message_id, "chat_jid": chat_jid}
+    try:
+        if request_retry:
+            response = _api_request("POST", "/mediaretry", base_url, json=payload)
+        else:
+            response = _api_request("GET", "/mediaretry", base_url, params=payload)
+    except requests.RequestException as error:
+        return {"success": False, "message": f"Could not contact the WhatsApp bridge: {error}"}
+    try:
+        result = response.json()
+    except ValueError:
+        result = None
+    if not isinstance(result, dict):
+        return {
+            "success": False,
+            "message": f"Unexpected media retry response (HTTP {response.status_code}). Check the bridge version.",
+        }
+    return result
 
 
 def create_group(
