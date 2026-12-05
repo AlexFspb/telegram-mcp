@@ -30,11 +30,15 @@ def enabled():
     return marker().is_file()
 
 
+def running_external_installer():
+    return (
+        getattr(sys, "frozen", False)
+        and Path(sys.executable).resolve() != settings.executable().resolve()
+    )
+
+
 def installer_needs_update():
-    if (
-        not getattr(sys, "frozen", False)
-        or Path(sys.executable).resolve() == settings.executable().resolve()
-    ):
+    if not running_external_installer():
         return False
     if not settings.executable().is_file():
         return True
@@ -43,6 +47,12 @@ def installer_needs_update():
     except (FileNotFoundError, ValueError):
         return True
     return tuple(map(int, VERSION.split("."))) > installed
+
+
+def installer_can_repair():
+    return running_external_installer() and marker().is_file() and (
+        marker().read_text(encoding="utf-8").strip() == VERSION
+    )
 
 
 def data_root():
@@ -425,10 +435,33 @@ def _bridge_loop(stop, logger):
             stop.wait(5)
 
 
-def _start_telegram():
-    if settings.env_path().is_file() and not (settings.state() / "stopped").exists():
-        with suppress(RuntimeError, OSError):
+def _start_telegram(stop, logger):
+    for delay in (5, 15, 30, None):
+        if stop.is_set() or not settings.env_path().is_file():
+            return
+        if (settings.state() / "stopped").exists():
+            return
+        try:
             service.ensure_service()
+            return
+        except (RuntimeError, OSError) as exc:
+            logger.warning("Запуск Telegram MCP завершился ошибкой: %s", exc)
+        if delay is None or stop.wait(delay):
+            return
+
+
+def _log_startup(stop, logger):
+    expect_telegram = settings.env_path().is_file()
+    result = check_startup(expect_telegram, timeout=240)
+    if not stop.is_set():
+        logger.log(
+            logging.INFO
+            if all(state in {"connected", "pairing_required"} for state in result.values())
+            else logging.WARNING,
+            "Проверка запуска: Telegram=%s, WhatsApp=%s",
+            result["telegram"],
+            result["whatsapp"],
+        )
 
 
 def tray():
@@ -454,6 +487,7 @@ def _run_tray(pystray, Image, ImageDraw):
     exiting = threading.Event()
     exit_file = data_root() / "exit"
     logger = logging.getLogger("suite")
+    logger.setLevel(logging.INFO)
     logger.addHandler(
         RotatingFileHandler(
             settings.root() / "logs" / "suite.log", maxBytes=200_000, backupCount=2
@@ -494,7 +528,8 @@ def _run_tray(pystray, Image, ImageDraw):
     )
     worker = threading.Thread(target=_bridge_loop, args=(stop, logger), daemon=True)
     worker.start()
-    threading.Thread(target=_start_telegram, daemon=True).start()
+    threading.Thread(target=_start_telegram, args=(stop, logger), daemon=True).start()
+    threading.Thread(target=_log_startup, args=(stop, logger), daemon=True).start()
     try:
         icon.run(setup=setup)
     finally:

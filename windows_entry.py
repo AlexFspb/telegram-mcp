@@ -27,6 +27,13 @@ def upgrade_current(selected=None, autostart=None):
         service.local_lock("bootstrap.lock", timeout=180),
         TemporaryDirectory(prefix="suite-upgrade-", dir=settings.state()) as checkpoint,
     ):
+        if (
+            suite.running_external_installer()
+            and target.is_file()
+            and not suite.installer_needs_update()
+            and not suite.installer_can_repair()
+        ):
+            raise RuntimeError("На компьютере уже установлена более новая версия.")
         previous = Path(checkpoint) / "TelegramMCP.exe"
         registered = (settings.state() / "task-registered").is_file()
         suite.stop_tray()
@@ -170,6 +177,10 @@ def main():
         print(json.dumps({"stopped": True}))
     elif args.migrate_legacy:
         migrate_legacy(args.migrate_legacy)
+    elif not args.show_help and suite.running_external_installer():
+        from windows_app.installer import main as installer_main
+
+        installer_main(upgrade_current)
     else:
         from windows_app.gui import main as gui_main
 

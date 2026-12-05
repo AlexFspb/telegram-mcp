@@ -13,11 +13,9 @@ from windows_app import VERSION, auth, help_text, security, service, settings, s
 
 
 class Manager:
-    def __init__(self, section="settings", auto_install=False):
+    def __init__(self, section="settings"):
         self.window = tk.Tk()
-        self.window.title(
-            "Установка Telegram WhatsApp MCP" if auto_install else "Telegram WhatsApp MCP"
-        )
+        self.window.title("Telegram WhatsApp MCP")
         self.window.geometry("680x730")
         self.window.minsize(620, 650)
         self.window.protocol("WM_DELETE_WINDOW", self.close_to_tray)
@@ -63,10 +61,6 @@ class Manager:
             anchor="w"
         )
         ttk.Label(outer, text=f"Версия {VERSION}").pack(anchor="w", pady=(2, 16))
-        if auto_install:
-            ttk.Label(outer, textvariable=self.detail, wraplength=600).pack(
-                anchor="w", pady=(0, 8)
-            )
         self.status_label = ttk.Label(
             outer, textvariable=self.state_text, font=("Segoe UI", 11, "bold"), wraplength=620
         )
@@ -197,8 +191,6 @@ class Manager:
         self.window.after(100, self.poll)
         self.window.after(150, self.refresh_status)
         self.window.after(150, self.refresh_whatsapp_status)
-        if auto_install:
-            self.window.after(0, self.install_suite)
 
     def build_help(self, tabs):
         import webbrowser
@@ -405,30 +397,6 @@ class Manager:
             "Установка завершена. Перезапустите выбранные приложения, чтобы они загрузили подключение.",
         )
 
-    def install_suite(self):
-        from windows_entry import upgrade_current
-
-        selected, autostart = self.selected_clients(), self.autostart.get()
-        self.detail.set("Проверяю прежнюю установку и сохраняю настройки…")
-        self.state_text.set("Установка и проверка запуска…")
-        self.work(lambda: upgrade_current(selected, autostart), self.install_result)
-
-    @staticmethod
-    def install_result(result):
-        steps = []
-        for server, label, tab in (
-            ("telegram", "Telegram", "Вход в Telegram"),
-            ("whatsapp", "WhatsApp", "WhatsApp"),
-        ):
-            status = result[server]
-            if status == "pairing_required":
-                steps.append(f"Выполните вход на вкладке «{tab}».")
-            elif status != "connected":
-                steps.append(f"Проверьте состояние {label} и откройте журналы через «Справку».")
-        if not steps:
-            steps = ["Оба сервиса подключены. Перезапустите Codex и Claude."]
-        return "Установка завершена. " + " ".join(steps)
-
     def reconfigure(self):
         selected = self.selected_clients()
         autostart = self.autostart.get()
@@ -614,11 +582,9 @@ class Manager:
 
 
 def main(section="settings"):
-    auto_install = section != "help" and suite.installer_needs_update()
-    lock = "installer-window.lock" if auto_install else "settings-window.lock"
     try:
-        with service.local_lock(lock, timeout=0):
-            Manager(section, auto_install=auto_install).run()
+        with service.local_lock("settings-window.lock", timeout=0):
+            Manager(section).run()
     except RuntimeError as error:
         if str(error) != "Другой процесс выполняет запуск сервера.":
             raise
